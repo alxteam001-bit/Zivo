@@ -33,6 +33,7 @@ import com.example.viewmodel.ZivoUiState
 fun AccountHubScreen(
     uiState: ZivoUiState,
     onCopyMessage: (String) -> Unit,
+    onRefreshAvatar: () -> Unit,
     onSelectPresetAvatar: (String) -> Unit,
     onUploadAvatar: (Uri) -> Unit,
     onUpdateProfile: (phone: String, whatsapp: String?, telegram: String?, facebook: String?, dob: String?, onDone: () -> Unit) -> Unit,
@@ -42,6 +43,10 @@ fun AccountHubScreen(
     onOpenAdmin: () -> Unit,
     onLogout: () -> Unit
 ) {
+    LaunchedEffect(uiState.profile.avatarKey) {
+        onRefreshAvatar()
+    }
+
     var showAvatarSheet by remember { mutableStateOf(false) }
     var showEditProfileDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }

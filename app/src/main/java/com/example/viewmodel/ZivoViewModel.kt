@@ -745,6 +745,16 @@ class ZivoViewModel(
         }
     }
 
+    fun refreshAvatarSignedUrl() {
+        val key = _uiState.value.profile.avatarKey ?: return
+        viewModelScope.launch {
+            val signed = repo.resolveAvatarUrl(key)
+            if (signed != null && signed != _uiState.value.avatarUrl) {
+                _uiState.update { it.copy(avatarUrl = signed) }
+            }
+        }
+    }
+
     fun uploadAvatar(uri: Uri) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }

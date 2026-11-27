@@ -402,15 +402,13 @@ fun ZivoAvatar(
             .border(1.5.dp, AccentVioletLight.copy(alpha = 0.6f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
+        val initials = fullName.trim().split(" ")
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }
+            .ifBlank { "Z" }
+
         when {
-            !avatarUrl.isNullOrBlank() -> {
-                AsyncImage(
-                    model = avatarUrl,
-                    contentDescription = "User avatar",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-            }
             presetIcon != null -> {
                 Icon(
                     imageVector = presetIcon.first,
@@ -420,11 +418,6 @@ fun ZivoAvatar(
                 )
             }
             else -> {
-                val initials = fullName.trim().split(" ")
-                    .filter { it.isNotBlank() }
-                    .take(2)
-                    .joinToString("") { it.first().uppercaseChar().toString() }
-                    .ifBlank { "Z" }
                 Text(
                     text = initials,
                     style = MaterialTheme.typography.titleLarge,
@@ -432,6 +425,15 @@ fun ZivoAvatar(
                     fontWeight = FontWeight.Bold
                 )
             }
+        }
+
+        if (!avatarUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = "User avatar",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
         }
     }
 }

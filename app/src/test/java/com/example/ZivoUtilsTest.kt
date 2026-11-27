@@ -3,6 +3,7 @@ package com.example
 import com.example.data.model.AppSettings
 import com.example.data.model.AppUpdateState
 import com.example.services.UpdateService
+import com.example.utils.AvatarHelper
 import com.example.utils.CurrencyUtils
 import com.example.utils.DateFormatter
 import org.junit.Assert.*
@@ -44,5 +45,13 @@ class ZivoUtilsTest {
         assertTrue(UpdateService.checkForUpdate(optionalSettings, "1.0.0") is AppUpdateState.Optional)
 
         assertTrue(UpdateService.checkForUpdate(optionalSettings, "1.2.0") is AppUpdateState.None)
+    }
+
+    @Test
+    fun avatarPathNormalization_worksCorrectly() {
+        assertNull(AvatarHelper.normalizeObjectPath(null))
+        assertNull(AvatarHelper.normalizeObjectPath("preset:crown"))
+        assertEquals("uid-1/avatar.jpg", AvatarHelper.normalizeObjectPath("zivi-avatars/uid-1/avatar.jpg"))
+        assertEquals("uid-1/avatar.jpg", AvatarHelper.normalizeObjectPath("/uid-1/avatar.jpg"))
     }
 }

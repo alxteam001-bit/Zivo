@@ -106,14 +106,12 @@ class ZivoRepository(
         return parseProfile(arr.getJSONObject(0))
     }
 
-    suspend fun resolveAvatarUrl(avatarKey: String?): String? {
-        if (avatarKey.isNullOrBlank() || avatarKey.startsWith("preset:")) return null
-        if (avatarKey.startsWith("http://") || avatarKey.startsWith("https://")) return avatarKey
-        return try {
-            client.createSignedAvatarUrl(avatarKey)
-        } catch (_: Exception) {
-            null
-        }
+    suspend fun resolveAvatarUrl(avatarKey: String?, forceRefresh: Boolean = false): String? {
+        return com.example.utils.AvatarHelper.getSignedAvatarUrl(
+            client = client,
+            avatarKey = avatarKey,
+            forceRefresh = forceRefresh
+        )
     }
 
     suspend fun updateProfile(
@@ -139,6 +137,7 @@ class ZivoRepository(
         val uid = client.currentSession?.userId ?: throw SupabaseException("Not signed in", 401)
         val payload = JSONObject().apply { put("avatar_key", presetKey) }
         val arr = client.update("profiles", "id=eq.$uid", payload)
+        com.example.utils.AvatarHelper.invalidate()
         return if (arr.length() > 0) parseProfile(arr.getJSONObject(0)) else fetchProfile()
     }
 
@@ -148,10 +147,11 @@ class ZivoRepository(
 
         val objectPath = "$uid/avatar_${System.currentTimeMillis()}.jpg"
         val uploadedKey = client.uploadAvatar(objectPath, jpegBytes, "image/jpeg")
+        com.example.utils.AvatarHelper.invalidate(uploadedKey)
         val payload = JSONObject().apply { put("avatar_key", uploadedKey) }
         val arr = client.update("profiles", "id=eq.$uid", payload)
         val profile = if (arr.length() > 0) parseProfile(arr.getJSONObject(0)) else fetchProfile()
-        val signed = resolveAvatarUrl(uploadedKey)
+        val signed = resolveAvatarUrl(uploadedKey, forceRefresh = true)
         return profile to signed
     }
 

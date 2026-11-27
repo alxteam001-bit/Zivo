@@ -241,6 +241,7 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                         AccountHubScreen(
                             uiState = uiState,
                             onCopyMessage = showCopied,
+                            onRefreshAvatar = viewModel::refreshAvatarSignedUrl,
                             onSelectPresetAvatar = viewModel::selectAvatarPreset,
                             onUploadAvatar = viewModel::uploadAvatar,
                             onUpdateProfile = viewModel::updateProfile,

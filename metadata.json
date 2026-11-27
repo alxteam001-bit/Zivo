@@ -1,0 +1,6 @@
+{
+  "name": "zivo",
+  "description": "zivo VIP earnings, wallet, deposits, withdrawals, referrals, and admin platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

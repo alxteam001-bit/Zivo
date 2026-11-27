@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">zivo</string>
+    <string name="cd_zivo_logo">zivo brand logo</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_toggle_balance">Toggle balance visibility</string>
+    <string name="cd_copy_id">Copy ID</string>
+    <string name="cd_notifications">Notifications</string>
+    <string name="cd_admin_panel">Admin Panel</string>
+    <string name="cd_withdrawal_history">Withdrawal History</string>
+    <string name="notification_channel_name">zivo Alerts</string>
+    <string name="notification_channel_desc">Deposit, withdrawal, and referral commission updates</string>
+</resources>

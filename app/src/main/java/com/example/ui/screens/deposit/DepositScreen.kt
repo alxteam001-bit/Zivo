@@ -63,8 +63,6 @@ fun DepositScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DeepSpaceNavy)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
         ZivoTopBar(title = "Deposit Funds", onBack = onBack)
 

@@ -58,8 +58,6 @@ fun WithdrawalScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DeepSpaceNavy)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
         ZivoTopBar(
             title = "Withdraw Funds",

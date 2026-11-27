@@ -1,12 +1,34 @@
 package com.example.services
 
+import android.content.Context
+import android.os.Build
 import com.example.BuildConfig
 import com.example.data.model.AppSettings
 import com.example.data.model.AppUpdateState
 
 object UpdateService {
 
-    fun checkForUpdate(settings: AppSettings, currentVersion: String = BuildConfig.VERSION_NAME): AppUpdateState {
+    fun getInstalledAppVersion(context: Context): String {
+        return try {
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            pkgInfo.versionName?.takeIf { it.isNotBlank() } ?: BuildConfig.VERSION_NAME
+        } catch (_: Exception) {
+            BuildConfig.VERSION_NAME
+        }
+    }
+
+    fun checkForUpdate(
+        settings: AppSettings,
+        currentVersion: String = BuildConfig.VERSION_NAME
+    ): AppUpdateState {
         val minVer = settings.appMinVersion.trim()
         val latestVer = settings.appLatestVersion.trim()
         val url = settings.apkDownloadUrl.trim()

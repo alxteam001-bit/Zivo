@@ -211,6 +211,13 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                                 recordsInitialFilter = RecordFilter.ALL
                                 mainNav.navigate(ZivoRoutes.TAB_RECORDS)
                             },
+                            onNavigateAccount = {
+                                mainNav.navigate(ZivoRoutes.TAB_ACCOUNT) {
+                                    popUpTo(mainNav.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
                             onNavigateAdmin = { mainNav.navigate(ZivoRoutes.ADMIN) },
                             onMarkNotificationsRead = viewModel::markNotificationsRead
                         )

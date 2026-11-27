@@ -48,8 +48,6 @@ fun InviteScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DeepSpaceNavy)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
         ZivoTopBar(title = "Invite & Refer", onBack = onBack)
 
@@ -202,8 +200,6 @@ fun SecurityScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DeepSpaceNavy)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
         ZivoTopBar(title = "Security Center", onBack = onBack)
 
@@ -399,8 +395,6 @@ fun DevicesScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DeepSpaceNavy)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
         ZivoTopBar(
             title = "Login Devices",

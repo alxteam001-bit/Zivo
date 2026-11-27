@@ -1,12 +1,15 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import com.example.data.local.SessionPreferences
 import com.example.data.model.*
 import com.example.data.remote.SupabaseClient
 import com.example.data.remote.SupabaseException
+import com.example.utils.DateFormatter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -87,7 +90,6 @@ class ZivoRepository(
             }
             client.insert("device_logins", payload)
         } catch (_: Exception) {
-            // Non-blocking telemetry
         }
     }
 
@@ -106,6 +108,7 @@ class ZivoRepository(
 
     suspend fun resolveAvatarUrl(avatarKey: String?): String? {
         if (avatarKey.isNullOrBlank() || avatarKey.startsWith("preset:")) return null
+        if (avatarKey.startsWith("http://") || avatarKey.startsWith("https://")) return avatarKey
         return try {
             client.createSignedAvatarUrl(avatarKey)
         } catch (_: Exception) {
@@ -141,19 +144,44 @@ class ZivoRepository(
 
     suspend fun uploadAvatarFromUri(uri: Uri): Pair<UserProfile, String?> {
         val uid = client.currentSession?.userId ?: throw SupabaseException("Not signed in", 401)
-        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-            val buf = ByteArrayOutputStream()
-            input.copyTo(buf)
-            buf.toByteArray()
-        } ?: throw SupabaseException("Unable to read selected image")
+        val jpegBytes = compressAvatarToJpeg(uri)
 
         val objectPath = "$uid/avatar_${System.currentTimeMillis()}.jpg"
-        val uploadedKey = client.uploadAvatar(objectPath, bytes, "image/jpeg")
+        val uploadedKey = client.uploadAvatar(objectPath, jpegBytes, "image/jpeg")
         val payload = JSONObject().apply { put("avatar_key", uploadedKey) }
         val arr = client.update("profiles", "id=eq.$uid", payload)
         val profile = if (arr.length() > 0) parseProfile(arr.getJSONObject(0)) else fetchProfile()
         val signed = resolveAvatarUrl(uploadedKey)
         return profile to signed
+    }
+
+    private fun compressAvatarToJpeg(uri: Uri): ByteArray {
+        val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArrayOutputStream()
+            input.copyTo(buf)
+            buf.toByteArray()
+        } ?: throw SupabaseException("Unable to read selected image")
+
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+            ?: return rawBytes
+
+        val maxDim = 512
+        val scale = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height, 1f)
+        val target = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * scale).toInt().coerceAtLeast(1),
+                (decoded.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            decoded
+        }
+        val out = ByteArrayOutputStream()
+        target.compress(Bitmap.CompressFormat.JPEG, 86, out)
+        if (target !== decoded) target.recycle()
+        decoded.recycle()
+        return out.toByteArray()
     }
 
     // endregion
@@ -168,24 +196,48 @@ class ZivoRepository(
             null
         }
         val obj = unwrapJsonObject(rpcRes)
-        if (obj != null) {
-            return WalletSnapshot(
+        var snapshot = if (obj != null) {
+            WalletSnapshot(
                 balancePaisa = obj.optLong("balance_paisa", obj.optLong("balance", 0L)),
                 currency = obj.optString("currency", "PKR").ifBlank { "PKR" },
-                activePlanName = obj.optString("active_plan_name").ifBlank {
-                    obj.optJSONObject("active_plan")?.optString("name")?.ifBlank { null }
-                },
-                activePlanId = obj.optString("active_plan_id").ifBlank {
-                    obj.optJSONObject("active_plan")?.optString("id")?.ifBlank { null }
-                },
-                todayEarningsPaisa = obj.optLong("today_earnings_paisa", 0L),
-                totalCommissionPaisa = obj.optLong("total_commission_paisa", 0L)
+                activePlanName = obj.optString("active_plan_name")
+                    .ifBlank { obj.optString("plan_name") }
+                    .ifBlank { obj.optJSONObject("active_plan")?.optString("name").orEmpty() }
+                    .ifBlank { null },
+                activePlanId = obj.optString("active_plan_id")
+                    .ifBlank { obj.optString("plan_id") }
+                    .ifBlank { obj.optJSONObject("active_plan")?.optString("id").orEmpty() }
+                    .ifBlank { null },
+                todayEarningsPaisa = obj.optLong(
+                    "today_earnings_paisa",
+                    obj.optLong("today_profit_paisa", obj.optLong("daily_earnings_paisa", 0L))
+                ),
+                totalCommissionPaisa = obj.optLong(
+                    "total_commission_paisa",
+                    obj.optLong("referral_commission_paisa", obj.optLong("total_referral_paisa", 0L))
+                )
             )
+        } else {
+            val arr = client.select("wallet_accounts", "user_id=eq.$uid&select=*")
+            val balance = if (arr.length() > 0) arr.getJSONObject(0).optLong("balance_paisa", 0L) else 0L
+            WalletSnapshot(balancePaisa = balance)
         }
-        // Fallback to wallet_accounts table
-        val arr = client.select("wallet_accounts", "user_id=eq.$uid&select=*")
-        val balance = if (arr.length() > 0) arr.getJSONObject(0).optLong("balance_paisa", 0L) else 0L
-        return WalletSnapshot(balancePaisa = balance)
+
+        // Hydrate active plan from plan_purchases if RPC omitted it
+        if (snapshot.activePlanName == null) {
+            val purchases = runCatching {
+                client.select("plan_purchases", "user_id=eq.$uid&order=created_at.desc&limit=1&select=plan_id,plans(name)")
+            }.getOrNull()
+            if (purchases != null && purchases.length() > 0) {
+                val p = purchases.getJSONObject(0)
+                val pId = p.optString("plan_id").takeIf { it.isNotBlank() && it != "null" }
+                val pName = p.optJSONObject("plans")?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
+                if (pName != null) {
+                    snapshot = snapshot.copy(activePlanId = pId, activePlanName = pName)
+                }
+            }
+        }
+        return snapshot
     }
 
     // endregion
@@ -292,6 +344,8 @@ class ZivoRepository(
             cryptoezeOrderId = obj.optString("cryptoeze_order_id").takeIf { it.isNotBlank() && it != "null" },
             paymentUrl = obj.optString("payment_url")
                 .ifBlank { obj.optString("checkout_url") }
+                .ifBlank { obj.optString("redirect_url") }
+                .ifBlank { obj.optString("cryptoeze_url") }
                 .ifBlank { obj.optString("url") }
                 .takeIf { it.isNotBlank() && it != "null" },
             amountPaisa = obj.optLong("amount_paisa", amountPaisa)
@@ -369,8 +423,11 @@ class ZivoRepository(
                 pricePaisa = o.optLong("price_paisa", 0L),
                 commissionPercent = o.optDouble("commission_percent", 0.0),
                 isActive = o.optBoolean("is_active", true),
-                validityDays = o.optInt("validity_days", 0).takeIf { it > 0 },
-                dailyRatePaisa = o.optLong("daily_rate_paisa", 0L).takeIf { it > 0 },
+                validityDays = o.optInt("validity_days", o.optInt("duration_days", 0)).takeIf { it > 0 },
+                dailyRatePaisa = o.optLong(
+                    "daily_rate_paisa",
+                    o.optLong("daily_profit_paisa", o.optLong("daily_return_paisa", 0L))
+                ).takeIf { it > 0 },
                 description = o.optString("description").takeIf { it.isNotBlank() && it != "null" }
             )
         }
@@ -430,20 +487,27 @@ class ZivoRepository(
         if (arr.length() == 0) return AppSettings()
 
         val first = arr.getJSONObject(0)
-        // Check if key-value schema ({ key, value }) or single-row columns schema
-        return if (first.has("key") && first.has("value")) {
+        val keyCol = listOf("key", "setting_key", "name").firstOrNull { first.has(it) }
+        val valCol = listOf("value", "setting_value").firstOrNull { first.has(it) }
+
+        return if (keyCol != null && valCol != null) {
             val map = mutableMapOf<String, String>()
             for (i in 0 until arr.length()) {
                 val row = arr.getJSONObject(i)
-                val k = row.optString("key")
-                val v = row.opt("value")?.toString()?.trim('"') ?: ""
+                val k = row.optString(keyCol).trim()
+                val rawVal = row.opt(valCol)
+                val v = when (rawVal) {
+                    null, JSONObject.NULL -> ""
+                    is JSONObject -> rawVal.optString("value", rawVal.toString())
+                    else -> rawVal.toString().trim().trim('"')
+                }
                 if (k.isNotBlank() && v != "null") map[k] = v
             }
             AppSettings(
-                minDepositPaisa = map["min_deposit_paisa"]?.toLongOrNull() ?: 50000L,
-                maxDepositPaisa = map["max_deposit_paisa"]?.toLongOrNull() ?: 10000000L,
-                minWithdrawalPaisa = map["min_withdrawal_paisa"]?.toLongOrNull() ?: 50000L,
-                maxWithdrawalPaisa = map["max_withdrawal_paisa"]?.toLongOrNull() ?: 5000000L,
+                minDepositPaisa = map["min_deposit_paisa"]?.toDoubleOrNull()?.toLong() ?: 50000L,
+                maxDepositPaisa = map["max_deposit_paisa"]?.toDoubleOrNull()?.toLong() ?: 10000000L,
+                minWithdrawalPaisa = map["min_withdrawal_paisa"]?.toDoubleOrNull()?.toLong() ?: 50000L,
+                maxWithdrawalPaisa = map["max_withdrawal_paisa"]?.toDoubleOrNull()?.toLong() ?: 5000000L,
                 depositsEnabled = map["deposits_enabled"]?.toBooleanStrictOrNull() ?: true,
                 withdrawalsEnabled = map["withdrawals_enabled"]?.toBooleanStrictOrNull() ?: true,
                 appLatestVersion = map["app_latest_version"] ?: "1.0.0",
@@ -552,7 +616,9 @@ class ZivoRepository(
 
     suspend fun updateAppSettingsAdmin(updated: AppSettings) {
         val existing = client.select("app_settings", "select=*")
-        if (existing.length() > 0 && existing.getJSONObject(0).has("key")) {
+        if (existing.length() > 0 && (existing.getJSONObject(0).has("key") || existing.getJSONObject(0).has("setting_key"))) {
+            val keyCol = if (existing.getJSONObject(0).has("key")) "key" else "setting_key"
+            val valCol = if (existing.getJSONObject(0).has("value")) "value" else "setting_value"
             val entries = mapOf(
                 "deposits_enabled" to updated.depositsEnabled.toString(),
                 "withdrawals_enabled" to updated.withdrawalsEnabled.toString(),
@@ -563,9 +629,9 @@ class ZivoRepository(
             )
             entries.forEach { (k, v) ->
                 client.upsert("app_settings", JSONObject().apply {
-                    put("key", k)
-                    put("value", v)
-                }, onConflict = "key")
+                    put(keyCol, k)
+                    put(valCol, v)
+                }, onConflict = keyCol)
             }
         } else {
             val payload = JSONObject().apply {

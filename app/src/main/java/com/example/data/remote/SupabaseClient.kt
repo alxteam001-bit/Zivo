@@ -293,9 +293,12 @@ class SupabaseClient(
                 useAuth = true
             )
             val json = JSONObject(raw)
-            val signed = json.optString("signedURL").ifBlank { json.optString("signedUrl") }
+            val signed = json.optString("signedURL")
+                .ifBlank { json.optString("signedUrl") }
+                .ifBlank { json.optJSONObject("data")?.optString("signedUrl").orEmpty() }
+                .ifBlank { json.optJSONObject("data")?.optString("signedURL").orEmpty() }
             if (signed.isBlank()) return@withContext null
-            if (signed.startsWith("http")) signed else "$baseUrl/storage/v1$signed"
+            if (signed.startsWith("http")) signed else "$baseUrl/storage/v1/${signed.trimStart('/')}"
         }
 
     // endregion

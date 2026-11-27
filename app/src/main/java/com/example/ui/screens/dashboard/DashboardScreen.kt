@@ -38,6 +38,7 @@ fun DashboardScreen(
     onNavigateWithdraw: () -> Unit,
     onNavigatePlans: () -> Unit,
     onNavigateRecords: () -> Unit,
+    onNavigateAccount: () -> Unit,
     onNavigateAdmin: () -> Unit,
     onMarkNotificationsRead: () -> Unit
 ) {
@@ -64,15 +65,31 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ZivoLogoMark(42)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onNavigateAccount)
+                        .padding(vertical = 2.dp)
+                ) {
+                    ZivoAvatar(
+                        avatarUrl = uiState.avatarUrl,
+                        avatarKey = uiState.profile.avatarKey,
+                        fullName = uiState.profile.fullName,
+                        sizeDp = 44
+                    )
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text(
-                            text = "zivo",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = TextPrimary
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ZivoLogoMark(18)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "zivo",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = TextPrimary
+                            )
+                        }
                         Text(
                             text = uiState.profile.fullName.ifBlank { uiState.userEmail },
                             style = MaterialTheme.typography.bodyMedium,

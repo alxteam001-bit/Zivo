@@ -58,8 +58,6 @@ fun AdminScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DeepSpaceNavy)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
         ZivoTopBar(
             title = "Admin Panel",

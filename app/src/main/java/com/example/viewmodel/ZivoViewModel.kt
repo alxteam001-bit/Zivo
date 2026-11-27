@@ -108,7 +108,8 @@ class ZivoViewModel(
         viewModelScope.launch {
             try {
                 val settings = repo.fetchAppSettings()
-                val update = UpdateService.checkForUpdate(settings)
+                val installed = UpdateService.getInstalledAppVersion(appContext)
+                val update = UpdateService.checkForUpdate(settings, installed)
                 _uiState.update { it.copy(appSettings = settings, updateState = update) }
             } catch (_: Exception) {
                 // Keep defaults when offline
@@ -260,7 +261,7 @@ class ZivoViewModel(
             try {
                 val profile = runCatching { repo.fetchProfile() }.getOrDefault(_uiState.value.profile)
                 val avatarUrl = repo.resolveAvatarUrl(profile.avatarKey)
-                val wallet = runCatching { repo.fetchWalletSnapshot() }.getOrDefault(_uiState.value.walletSnapshot)
+                val walletRaw = runCatching { repo.fetchWalletSnapshot() }.getOrDefault(_uiState.value.walletSnapshot)
                 val settings = runCatching { repo.fetchAppSettings() }.getOrDefault(_uiState.value.appSettings)
                 val plans = runCatching { repo.fetchPlans() }.getOrDefault(_uiState.value.plans)
                 val deposits = runCatching { repo.fetchDeposits() }.getOrDefault(_uiState.value.deposits)
@@ -268,9 +269,18 @@ class ZivoViewModel(
                 val commissions = runCatching { repo.fetchReferralCommissions() }.getOrDefault(_uiState.value.commissions)
                 val wallets = runCatching { repo.fetchPayoutWallets() }.getOrDefault(_uiState.value.payoutWallets)
                 val pinLock = runCatching { repo.fetchPinLockStatus() }.getOrDefault(_uiState.value.pinLockStatus)
-                val referralSummary = runCatching { repo.fetchReferralSummary() }.getOrDefault(_uiState.value.referralSummary)
+                val referralRaw = runCatching { repo.fetchReferralSummary() }.getOrDefault(_uiState.value.referralSummary)
                 val isAdmin = runCatching { repo.checkIsAdmin() }.getOrDefault(false)
 
+                val sumCommissions = commissions.sumOf { it.amountPaisa }
+                val wallet = if (walletRaw.totalCommissionPaisa == 0L && sumCommissions > 0L) {
+                    walletRaw.copy(totalCommissionPaisa = sumCommissions)
+                } else walletRaw
+                val referralSummary = if (referralRaw.totalEarnedPaisa == 0L && sumCommissions > 0L) {
+                    referralRaw.copy(totalEarnedPaisa = sumCommissions)
+                } else referralRaw
+
+                val installedVersion = UpdateService.getInstalledAppVersion(appContext)
                 detectAndNotifyChanges(deposits, withdrawals, commissions)
 
                 _uiState.update {
@@ -279,7 +289,7 @@ class ZivoViewModel(
                         avatarUrl = avatarUrl,
                         walletSnapshot = wallet,
                         appSettings = settings,
-                        updateState = UpdateService.checkForUpdate(settings),
+                        updateState = UpdateService.checkForUpdate(settings, installedVersion),
                         plans = plans,
                         deposits = deposits,
                         withdrawals = withdrawals,

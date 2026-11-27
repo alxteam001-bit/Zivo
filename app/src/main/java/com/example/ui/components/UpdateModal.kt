@@ -2,21 +2,24 @@ package com.example.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.AppUpdateState
+import com.example.services.UpdateService
 import com.example.ui.theme.*
 
 @Composable
@@ -29,8 +32,11 @@ fun UpdateModal(
     if (updateState is AppUpdateState.Optional && dismissed) return
 
     val context = LocalContext.current
+    val currentVersion = remember { UpdateService.getInstalledAppVersion(context) }
+    var launchError by remember { mutableStateOf<String?>(null) }
+
     val isMandatory = updateState is AppUpdateState.Mandatory
-    val version = when (updateState) {
+    val targetVersion = when (updateState) {
         is AppUpdateState.Mandatory -> updateState.latestVersion
         is AppUpdateState.Optional -> updateState.latestVersion
         AppUpdateState.None -> ""
@@ -54,22 +60,38 @@ fun UpdateModal(
         )
     ) {
         GlassCard(
-            borderColor = if (isMandatory) RedAlert.copy(alpha = 0.6f) else ElectricBlue.copy(alpha = 0.5f)
+            borderColor = if (isMandatory) RedAlert.copy(alpha = 0.65f) else ElectricBlue.copy(alpha = 0.55f)
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Icon(
                     imageVector = Icons.Filled.SystemUpdate,
                     contentDescription = null,
                     tint = if (isMandatory) RedAlert else ElectricBlue,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(42.dp)
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = if (isMandatory) "Crucial Update Required" else "Update Available (v$version)",
+                    text = if (isMandatory) "Crucial Update Required" else "Update Available",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = ElevatedNavy,
+                    border = BorderStroke(1.dp, GlassBorder)
+                ) {
+                    Text(
+                        text = "v$currentVersion  →  v$targetVersion",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricBlue
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = if (isMandatory) {
                         "Crucial update required. Please update to continue.\n\n$notes"
@@ -77,18 +99,36 @@ fun UpdateModal(
                         notes
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
+                    color = TextSecondary,
+                    textAlign = TextAlign.Center
                 )
+                if (!launchError.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = launchError!!,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RedAlert,
+                        textAlign = TextAlign.Center
+                    )
+                }
                 Spacer(Modifier.height(18.dp))
                 Button(
                     onClick = {
-                        if (url.isNotBlank()) {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        launchError = null
+                        if (url.isBlank()) {
+                            launchError = "Download link is not configured yet. Please check back soon."
+                        } else {
+                            val result = runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }
+                            if (result.isFailure) {
+                                launchError = "Unable to open download URL."
                             }
                         }
                     },
-                    enabled = url.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)

@@ -18,7 +18,7 @@ This document summarizes the security audit and remediation performed on the nat
    - Disabled `android:allowBackup` and `android:usesCleartextTraffic`; configured debug-only `BASIC` HTTP logging (`BuildConfig.DEBUG`) so tokens/bodies are never logged in release builds.
    - Replaced in-app checkout `WebView` with HTTPS-validated Chrome Custom Tab launch (`isApprovedCheckoutUrl`), `Idempotency-Key` headers on deposit/withdrawal/plan RPCs, and single-flight guards.
    - Enforced trusted HTTPS update hosts, SHA-256 checksum verification, `GET_SIGNING_CERTIFICATES` key matching, and anti-downgrade version code checks before launching user-consented `FileProvider` APK installation.
-   - Removed temporary keystore generation fallback from `.github/workflows/build-apk.yml` so release CI fails cleanly if permanent signing secrets (`KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`, `KEY_ALIAS`) are not configured.
+   - Updated `.github/workflows/build-apk.yml` to prefer permanent GitHub release signing secrets (`KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`, `KEY_ALIAS`), and when absent, generate a runtime masked random PKCS12 keystore (`openssl rand` + `keytool`) with explicit CI warnings and `apksigner` verification before cleaning up the keystore. Note: ephemeral keys do not preserve upgrade signatures across builds or resolve Google Play Protect warnings (which require consistent upload signing and Google Play / developer registration).
 6. **TOTP Assurance (`SupabaseClient.kt`, `SecurityScreens.kt`)**:
    - Upgraded `verifyTotpFactor` to persist AAL2 tokens returned by `/auth/v1/factors/{id}/verify` and added a TOTP verification prompt before password changes, PIN resets, or disabling 2FA when a verified TOTP factor is active.
 

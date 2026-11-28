@@ -1,5 +1,6 @@
 package com.example.ui.screens.records
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -9,11 +10,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,9 +38,12 @@ enum class RecordFilter(val label: String) {
 fun RecordsScreen(
     uiState: ZivoUiState,
     initialFilter: RecordFilter = RecordFilter.ALL,
+    onBack: () -> Unit,
     onRefresh: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
+    BackHandler(onBack = onBack)
+
     var selectedFilter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var detailRecord by remember { mutableStateOf<RecordItem?>(null) }
 
@@ -63,13 +69,14 @@ fun RecordsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DeepSpaceNavy)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         ZivoTopBar(
             title = "My Records",
+            onBack = onBack,
             actions = {
                 IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh records", tint = TextSecondary)
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh records", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         )
@@ -89,14 +96,14 @@ fun RecordsScreen(
                     label = { Text(filter.label) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = AccentViolet,
-                        selectedLabelColor = TextPrimary,
-                        containerColor = DarkCardNavy,
-                        labelColor = TextSecondary
+                        selectedLabelColor = Color.White,
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
                     border = FilterChipDefaults.filterChipBorder(
                         enabled = true,
                         selected = selected,
-                        borderColor = GlassBorder,
+                        borderColor = MaterialTheme.colorScheme.outline,
                         selectedBorderColor = AccentVioletLight
                     ),
                     modifier = Modifier.testTag("filter_tab_${filter.name.lowercase()}")
@@ -112,7 +119,7 @@ fun RecordsScreen(
             if (filteredRecords.isEmpty()) {
                 item {
                     EmptyStateCard(
-                        icon = Icons.Filled.ReceiptLong,
+                        icon = Icons.AutoMirrored.Filled.ReceiptLong,
                         title = "No ${selectedFilter.label} Found",
                         subtitle = "Your transaction history will appear here with 18-digit tracking IDs."
                     )
@@ -146,12 +153,14 @@ private fun RecordCard(
     onTap: () -> Unit
 ) {
     val (title, methodTag, status) = when (item) {
-        is RecordItem.Deposit -> Triple("Deposit", item.record.paymentMethod.uppercase(), item.record.status)
+        is RecordItem.Deposit -> Triple("Deposit", "DEPOSIT", item.record.status)
         is RecordItem.Withdrawal -> Triple("Withdrawal", "PAYOUT", item.record.status)
         is RecordItem.Commission -> Triple("Referral Commission", "BONUS", "approved")
     }
 
-    GlassCard(onClick = onTap, modifier = Modifier.testTag("record_card_${item.id}")) {
+    val trackingDisplayId = item.displayId.takeIf { it.isNotBlank() }
+
+    GlassCard(onClick = onTap, modifier = Modifier.testTag("record_card_${trackingDisplayId ?: item.createdAt.orEmpty()}")) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -167,11 +176,11 @@ private fun RecordCard(
                         text = methodTag,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.labelSmall,
-                        color = AccentVioletLight
+                        color = AccentViolet
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
             }
             StatusBadge(status)
         }
@@ -186,24 +195,25 @@ private fun RecordCard(
             Text(
                 text = CurrencyUtils.formatPkr(item.amountPaisa),
                 style = MaterialTheme.typography.headlineMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = if (item is RecordItem.Withdrawal) AmberAlert else EmeraldGreen,
+                color = if (item is RecordItem.Withdrawal) AmberAlert else EmeraldSoft,
                 fontWeight = FontWeight.Bold
             )
 
             Text(
                 text = DateFormatter.formatKarachiDateTime(item.createdAt),
                 style = MaterialTheme.typography.labelMedium,
-                color = TextSecondary
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
-        Spacer(Modifier.height(10.dp))
-
-        CopyableChip(
-            label = "ID: ${item.displayId.ifBlank { item.id.take(18) }}",
-            valueToCopy = item.displayId.ifBlank { item.id },
-            onCopied = onCopy
-        )
+        if (trackingDisplayId != null) {
+            Spacer(Modifier.height(10.dp))
+            CopyableChip(
+                label = if (item is RecordItem.Commission) "Member ID: $trackingDisplayId" else "ID: $trackingDisplayId",
+                valueToCopy = trackingDisplayId,
+                onCopied = onCopy
+            )
+        }
     }
 }
 
@@ -213,11 +223,13 @@ private fun RecordDetailDialog(
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val trackingDisplayId = item.displayId.takeIf { it.isNotBlank() }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = DarkCardNavy,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = {
             val label = when (item) {
                 is RecordItem.Deposit -> "Deposit Details"
@@ -230,34 +242,38 @@ private fun RecordDetailDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DetailRow("Amount", CurrencyUtils.formatPkr(item.amountPaisa))
                 DetailRow("Timestamp", DateFormatter.formatKarachiDateTime(item.createdAt))
-                DetailRow("Display ID", DateFormatter.formatDisplayIdGrouped(item.displayId))
+                if (trackingDisplayId != null) {
+                    DetailRow(
+                        label = if (item is RecordItem.Commission) "Member ID" else "Order ID",
+                        value = DateFormatter.formatDisplayIdGrouped(trackingDisplayId)
+                    )
+                }
 
                 when (item) {
                     is RecordItem.Deposit -> {
                         DetailRow("Status", item.record.status.uppercase())
-                        DetailRow("Method", item.record.paymentMethod.uppercase())
-                        item.record.cryptoezeOrderId?.let { DetailRow("CryptoEze Order", it) }
-                        item.record.gatewayReference?.let { DetailRow("Gateway Ref", it) }
                     }
                     is RecordItem.Withdrawal -> {
                         DetailRow("Status", item.record.status.uppercase())
                         item.record.notes?.let { DetailRow("Notes", it) }
                     }
                     is RecordItem.Commission -> {
-                        DetailRow("Referee ID", item.record.refereeId)
+                        DetailRow("Source", "VIP Referral Commission")
                     }
                 }
 
-                CopyableChip(
-                    label = "Copy Full ID",
-                    valueToCopy = item.displayId.ifBlank { item.id },
-                    onCopied = onCopy
-                )
+                if (trackingDisplayId != null) {
+                    CopyableChip(
+                        label = "Copy ID",
+                        valueToCopy = trackingDisplayId,
+                        onCopied = onCopy
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Close", color = ElectricBlue)
+                Text("Close", color = MaterialTheme.colorScheme.secondary)
             }
         }
     )
@@ -266,12 +282,12 @@ private fun RecordDetailDialog(
 @Composable
 private fun DetailRow(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(12.dp))
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-            color = TextPrimary
+            color = MaterialTheme.colorScheme.onSurface
         )
     }
 }

@@ -88,17 +88,47 @@ object DateFormatter {
         }
     }
 
+    /**
+     * Payout wallets (Easypaisa/JazzCash/UPaisa) require 11 digits starting with 03.
+     */
     fun isValidPakistanMobile11(input: String): Boolean {
         val d = input.filter { it.isDigit() }
         return d.length == 11 && d.startsWith("03")
     }
 
+    /**
+     * Signup mobile input uses +92 country code + exactly 10 local digits starting with 3 (e.g. 3001234567).
+     */
+    fun isValidSignupLocal10(input: String): Boolean {
+        val d = input.filter { it.isDigit() }
+        return d.length == 10 && d.startsWith("3")
+    }
+
     fun normalizePhoneLocal10(input: String): String {
         val d = input.filter { it.isDigit() }
         return when {
+            d.length == 10 && d.startsWith("3") -> d
             d.length == 11 && d.startsWith("03") -> d.drop(1)
             d.length == 12 && d.startsWith("923") -> d.drop(2)
             else -> d.takeLast(10)
+        }
+    }
+
+    fun maskPhoneNumber(number: String): String {
+        val d = number.filter { it.isDigit() }
+        return if (d.length >= 7) {
+            "${d.take(2)}•• •••${d.takeLast(4)}"
+        } else {
+            "••••"
+        }
+    }
+
+    fun maskCnic(rawDigits: String): String {
+        val d = rawDigits.filter { it.isDigit() }
+        return if (d.length == 13) {
+            "${d.take(5)}-•••••••-${d.last()}"
+        } else {
+            "•••••-•••••••-•"
         }
     }
 }

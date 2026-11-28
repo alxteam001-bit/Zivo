@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.*
 import com.example.data.repository.ZivoRepository
+import com.example.services.ApkUpdateDownloader
 import com.example.services.UpdateService
 import com.example.services.ZivoNotificationHelper
 import com.example.utils.CurrencyUtils
@@ -19,46 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-
-data class ZivoUiState(
-    val isBootstrapping: Boolean = true,
-    val isAuthenticated: Boolean = false,
-    val userEmail: String = "",
-    val currentSessionId: String? = null,
-    val savedEmail: String = "",
-    val rememberMe: Boolean = true,
-    val pendingOtpEmail: String? = null,
-    val needsPinSetup: Boolean = false,
-    val showPinCelebration: Boolean = false,
-    val isLoading: Boolean = false,
-    val errorMessage: String? = null,
-    val successMessage: String? = null,
-    val profile: UserProfile = UserProfile(),
-    val avatarUrl: String? = null,
-    val walletSnapshot: WalletSnapshot = WalletSnapshot(),
-    val balanceVisible: Boolean = true,
-    val appSettings: AppSettings = AppSettings(),
-    val updateState: AppUpdateState = AppUpdateState.None,
-    val updateDismissed: Boolean = false,
-    val plans: List<VipPlan> = emptyList(),
-    val deposits: List<DepositRecord> = emptyList(),
-    val withdrawals: List<WithdrawalRecord> = emptyList(),
-    val commissions: List<ReferralCommission> = emptyList(),
-    val payoutWallets: List<PayoutWallet> = emptyList(),
-    val pinLockStatus: PinLockStatus = PinLockStatus(),
-    val referralSummary: ReferralSummary = ReferralSummary(),
-    val devices: List<DeviceLogin> = emptyList(),
-    val mfaFactors: List<MfaFactor> = emptyList(),
-    val mfaEnrollResult: MfaEnrollResult? = null,
-    val activeDepositOrder: BeginDepositResult? = null,
-    val activeDepositStatus: String? = null,
-    val isAdmin: Boolean = false,
-    val adminOverview: AdminOverview = AdminOverview(),
-    val adminEarnings: List<AdminEarningPoint> = emptyList(),
-    val adminPendingWithdrawals: List<WithdrawalRecord> = emptyList(),
-    val notifications: List<ZivoNotificationItem> = emptyList(),
-    val unreadNotifications: Int = 0
-)
+import java.util.UUID
 
 class ZivoViewModel(
     private val appContext: Context,
@@ -70,11 +32,22 @@ class ZivoViewModel(
 
     private var depositPollJob: Job? = null
     private var backgroundSyncJob: Job? = null
+    private var otpCooldownJob: Job? = null
+    private var apkDownloadJob: Job? = null
+
+    private var depositInFlight = false
+    private var withdrawalInFlight = false
+    private var planPurchaseInFlight = false
+    private var isForegrounded = true
 
     private val knownDepositStatuses = mutableMapOf<String, String>()
     private val knownWithdrawalStatuses = mutableMapOf<String, String>()
     private val knownCommissionIds = mutableSetOf<String>()
     private var baselineInitialized = false
+
+    private val terminalDepositStatuses = setOf(
+        "approved", "successful", "completed", "rejected", "canceled", "cancelled", "failed", "expired"
+    )
 
     init {
         bootstrap()
@@ -98,26 +71,110 @@ class ZivoViewModel(
                     )
                 }
                 refreshDashboardData(checkPinGate = true)
-                startBackgroundStatusPolling()
+                recoverPendingDeposit()
+                startForegroundPolling()
             }
             _uiState.update { it.copy(isBootstrapping = false) }
         }
     }
 
-    fun checkAppUpdates() {
-        viewModelScope.launch {
-            try {
-                val settings = repo.fetchAppSettings()
-                val installed = UpdateService.getInstalledAppVersion(appContext)
-                val update = UpdateService.checkForUpdate(settings, installed)
-                _uiState.update { it.copy(appSettings = settings, updateState = update) }
-            } catch (_: Exception) {
-                // Keep defaults when offline
+    fun handleDeepLink(uri: Uri?) {
+        if (uri == null) return
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+
+        val refParam = uri.getQueryParameter("ref")?.trim()
+        if (!refParam.isNullOrBlank() && (host == "zivo.us.ci" || host.endsWith(".zivo.us.ci"))) {
+            val ownId = _uiState.value.profile.displayId
+            if (ownId.isNotBlank() && ownId == refParam) {
+                _uiState.update { it.copy(errorMessage = "Self-referral is not permitted.") }
+            } else {
+                _uiState.update { it.copy(referralCodeFromLink = refParam) }
+            }
+        }
+
+        if (scheme == "zivo" && host == "deposit-return") {
+            checkPendingDepositOnResume()
+        }
+    }
+
+    fun onAppResumed() {
+        isForegrounded = true
+        if (_uiState.value.isAuthenticated) {
+            viewModelScope.launch {
+                val active = repo.verifySessionStillActive()
+                if (!active) {
+                    handleForcedSignOut("Your session expired or was revoked. Please sign in again.")
+                    return@launch
+                }
+                checkPendingDepositOnResume()
+                startForegroundPolling()
             }
         }
     }
 
+    fun onAppPaused() {
+        isForegrounded = false
+        depositPollJob?.cancel()
+        backgroundSyncJob?.cancel()
+    }
+
+    // region Updates & APK Downloader
+
+    fun checkAppUpdates() {
+        viewModelScope.launch {
+            try {
+                var settings = repo.fetchAppSettings()
+                if (settings.githubReleasesRepo.isNotBlank()) {
+                    val gh = repo.fetchLatestGitHubRelease(settings.githubReleasesRepo)
+                    if (gh != null) {
+                        val shouldPreferGh = settings.apkDownloadUrl.isBlank() ||
+                            UpdateService.compareSemVer(gh.appLatestVersion, settings.appLatestVersion) > 0
+                        if (shouldPreferGh) {
+                            settings = settings.copy(
+                                appLatestVersion = gh.appLatestVersion,
+                                apkDownloadUrl = gh.apkDownloadUrl,
+                                releaseNotes = gh.releaseNotes.ifBlank { settings.releaseNotes }
+                            )
+                        }
+                    }
+                }
+                val installed = UpdateService.getInstalledAppVersion(appContext)
+                val update = UpdateService.checkForUpdate(settings, installed)
+                _uiState.update { it.copy(appSettings = settings, updateState = update) }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun startApkUpdateDownload() {
+        val state = _uiState.value.updateState
+        val (url, sha256, certSha256) = when (state) {
+            is AppUpdateState.Mandatory -> Triple(state.downloadUrl, state.expectedSha256, state.expectedCertSha256)
+            is AppUpdateState.Optional -> Triple(state.downloadUrl, state.expectedSha256, state.expectedCertSha256)
+            AppUpdateState.None -> return
+        }
+        apkDownloadJob?.cancel()
+        apkDownloadJob = viewModelScope.launch {
+            ApkUpdateDownloader.downloadAndVerifyApk(
+                context = appContext,
+                downloadUrl = url,
+                expectedSha256 = sha256,
+                expectedCertSha256 = certSha256
+            ).collect { dlState ->
+                _uiState.update { it.copy(apkDownloadState = dlState) }
+            }
+        }
+    }
+
+    fun cancelApkUpdateDownload() {
+        apkDownloadJob?.cancel()
+        apkDownloadJob = null
+        _uiState.update { it.copy(apkDownloadState = ApkDownloadState.Idle) }
+    }
+
     fun dismissOptionalUpdate() {
+        cancelApkUpdateDownload()
         _uiState.update { it.copy(updateDismissed = true) }
     }
 
@@ -128,6 +185,8 @@ class ZivoViewModel(
     fun toggleBalanceVisibility() {
         _uiState.update { it.copy(balanceVisible = !it.balanceVisible) }
     }
+
+    // endregion
 
     // region Auth Actions
 
@@ -146,7 +205,8 @@ class ZivoViewModel(
                     )
                 }
                 refreshDashboardData(checkPinGate = true)
-                startBackgroundStatusPolling()
+                recoverPendingDeposit()
+                startForegroundPolling()
             } catch (e: Exception) {
                 _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Login failed") }
             }
@@ -155,7 +215,7 @@ class ZivoViewModel(
 
     fun signUp(
         fullName: String,
-        phoneInput: String,
+        phoneLocal10Input: String,
         email: String,
         password: String,
         referralCode: String?
@@ -163,24 +223,28 @@ class ZivoViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
-                val phone10 = DateFormatter.normalizePhoneLocal10(phoneInput)
-                val session = repo.signUp(fullName.trim(), phone10, email.trim(), password, referralCode)
+                val phone10 = DateFormatter.normalizePhoneLocal10(phoneLocal10Input)
+                val cleanRef = referralCode?.trim()?.takeIf { it.isNotBlank() }
+                val session = repo.signUp(fullName.trim(), phone10, email.trim(), password, cleanRef)
                 if (session != null) {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             isAuthenticated = true,
                             userEmail = session.email,
-                            currentSessionId = session.sessionId
+                            currentSessionId = session.sessionId,
+                            referralCodeFromLink = null
                         )
                     }
                     refreshDashboardData(checkPinGate = true)
-                    startBackgroundStatusPolling()
+                    startForegroundPolling()
                 } else {
+                    startOtpCooldown(60)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             pendingOtpEmail = email.trim(),
+                            referralCodeFromLink = null,
                             successMessage = "6-digit verification OTP sent to ${email.trim()}"
                         )
                     }
@@ -197,80 +261,120 @@ class ZivoViewModel(
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
                 val session = repo.verifyOtp(email, otp)
+                otpCooldownJob?.cancel()
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         pendingOtpEmail = null,
+                        otpResendCooldownSeconds = 0,
                         isAuthenticated = true,
                         userEmail = session.email,
                         currentSessionId = session.sessionId
                     )
                 }
                 refreshDashboardData(checkPinGate = true)
-                startBackgroundStatusPolling()
+                startForegroundPolling()
             } catch (e: Exception) {
-                _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Invalid OTP") }
+                _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Invalid or expired OTP") }
             }
         }
     }
 
     fun resendOtp() {
         val email = _uiState.value.pendingOtpEmail ?: return
+        if (_uiState.value.otpResendCooldownSeconds > 0) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
                 repo.resendOtp(email)
-                _uiState.update { it.copy(isLoading = false, successMessage = "OTP resent to $email") }
+                startOtpCooldown(60)
+                _uiState.update { it.copy(isLoading = false, successMessage = "New 6-digit OTP sent to $email") }
             } catch (e: Exception) {
                 _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Could not resend OTP") }
             }
         }
     }
 
+    private fun startOtpCooldown(seconds: Int) {
+        otpCooldownJob?.cancel()
+        otpCooldownJob = viewModelScope.launch {
+            for (rem in seconds downTo 0) {
+                _uiState.update { it.copy(otpResendCooldownSeconds = rem) }
+                if (rem > 0) delay(1_000L)
+            }
+        }
+    }
+
     fun clearPendingOtp() {
-        _uiState.update { it.copy(pendingOtpEmail = null) }
+        otpCooldownJob?.cancel()
+        _uiState.update { it.copy(pendingOtpEmail = null, otpResendCooldownSeconds = 0) }
     }
 
     fun logout() {
         viewModelScope.launch {
-            depositPollJob?.cancel()
-            backgroundSyncJob?.cancel()
-            baselineInitialized = false
-            knownDepositStatuses.clear()
-            knownWithdrawalStatuses.clear()
-            knownCommissionIds.clear()
-            repo.logout()
-            val savedEmail = repo.prefs.getSavedEmail()
-            val remember = repo.prefs.getRememberMe()
-            _uiState.value = ZivoUiState(
-                isBootstrapping = false,
-                isAuthenticated = false,
-                savedEmail = savedEmail,
-                rememberMe = remember
-            )
-            checkAppUpdates()
+            handleForcedSignOut(null)
         }
+    }
+
+    private suspend fun handleForcedSignOut(reason: String?) {
+        depositPollJob?.cancel()
+        backgroundSyncJob?.cancel()
+        otpCooldownJob?.cancel()
+        baselineInitialized = false
+        knownDepositStatuses.clear()
+        knownWithdrawalStatuses.clear()
+        knownCommissionIds.clear()
+        repo.logout()
+        val savedEmail = repo.prefs.getSavedEmail()
+        val remember = repo.prefs.getRememberMe()
+        _uiState.value = ZivoUiState(
+            isBootstrapping = false,
+            isAuthenticated = false,
+            savedEmail = savedEmail,
+            rememberMe = remember,
+            errorMessage = reason
+        )
+        checkAppUpdates()
     }
 
     // endregion
 
-    // region Data Loading & Sync
+    // region Data Loading, Role Segregation & Notifications
 
     fun refreshDashboardData(checkPinGate: Boolean = false) {
         viewModelScope.launch {
+            _uiState.update { it.copy(dashboardErrorMessage = null) }
             try {
-                val profile = runCatching { repo.fetchProfile() }.getOrDefault(_uiState.value.profile)
+                val isAdmin = runCatching { repo.checkIsAdmin() }.getOrDefault(false)
+                val profile = repo.fetchProfile()
                 val avatarUrl = repo.resolveAvatarUrl(profile.avatarKey)
-                val walletRaw = runCatching { repo.fetchWalletSnapshot() }.getOrDefault(_uiState.value.walletSnapshot)
                 val settings = runCatching { repo.fetchAppSettings() }.getOrDefault(_uiState.value.appSettings)
+                val mfaFactors = runCatching { repo.getMfaFactors() }.getOrDefault(_uiState.value.mfaFactors)
+
+                if (isAdmin) {
+                    _uiState.update {
+                        it.copy(
+                            isAdmin = true,
+                            needsPinSetup = false,
+                            profile = profile,
+                            avatarUrl = avatarUrl,
+                            appSettings = settings,
+                            mfaFactors = mfaFactors
+                        )
+                    }
+                    loadAdminData()
+                    return@launch
+                }
+
+                val walletRaw = repo.fetchWalletSnapshot()
                 val plans = runCatching { repo.fetchPlans() }.getOrDefault(_uiState.value.plans)
+                val purchases = runCatching { repo.fetchMyPlanPurchases() }.getOrDefault(_uiState.value.planPurchases)
                 val deposits = runCatching { repo.fetchDeposits() }.getOrDefault(_uiState.value.deposits)
                 val withdrawals = runCatching { repo.fetchWithdrawals() }.getOrDefault(_uiState.value.withdrawals)
                 val commissions = runCatching { repo.fetchReferralCommissions() }.getOrDefault(_uiState.value.commissions)
                 val wallets = runCatching { repo.fetchPayoutWallets() }.getOrDefault(_uiState.value.payoutWallets)
                 val pinLock = runCatching { repo.fetchPinLockStatus() }.getOrDefault(_uiState.value.pinLockStatus)
                 val referralRaw = runCatching { repo.fetchReferralSummary() }.getOrDefault(_uiState.value.referralSummary)
-                val isAdmin = runCatching { repo.checkIsAdmin() }.getOrDefault(false)
 
                 val sumCommissions = commissions.sumOf { it.amountPaisa }
                 val wallet = if (walletRaw.totalCommissionPaisa == 0L && sumCommissions > 0L) {
@@ -285,34 +389,37 @@ class ZivoViewModel(
 
                 _uiState.update {
                     it.copy(
+                        isAdmin = false,
                         profile = profile,
                         avatarUrl = avatarUrl,
                         walletSnapshot = wallet,
                         appSettings = settings,
                         updateState = UpdateService.checkForUpdate(settings, installedVersion),
                         plans = plans,
+                        planPurchases = purchases,
                         deposits = deposits,
                         withdrawals = withdrawals,
                         commissions = commissions,
                         payoutWallets = wallets,
                         pinLockStatus = pinLock,
                         referralSummary = referralSummary,
-                        isAdmin = isAdmin,
+                        mfaFactors = mfaFactors,
                         needsPinSetup = if (checkPinGate) !pinLock.hasPin else it.needsPinSetup
                     )
                 }
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = e.message) }
+                _uiState.update { it.copy(dashboardErrorMessage = e.message ?: "Failed to sync data") }
             }
         }
     }
 
-    private fun startBackgroundStatusPolling() {
+    private fun startForegroundPolling() {
+        if (!isForegrounded || _uiState.value.isAdmin) return
         backgroundSyncJob?.cancel()
         backgroundSyncJob = viewModelScope.launch {
-            while (isActive) {
-                delay(20_000L)
-                if (!_uiState.value.isAuthenticated) break
+            while (isActive && isForegrounded) {
+                delay(25_000L)
+                if (!_uiState.value.isAuthenticated || !isForegrounded || _uiState.value.isAdmin) break
                 try {
                     val deposits = repo.fetchDeposits()
                     val withdrawals = repo.fetchWithdrawals()
@@ -333,11 +440,12 @@ class ZivoViewModel(
         }
     }
 
-    private fun detectAndNotifyChanges(
+    private suspend fun detectAndNotifyChanges(
         deposits: List<DepositRecord>,
         withdrawals: List<WithdrawalRecord>,
         commissions: List<ReferralCommission>
     ) {
+        val persistedIds = repo.prefs.getNotifiedEventIds()
         if (!baselineInitialized) {
             deposits.forEach { knownDepositStatuses[it.id] = it.status }
             withdrawals.forEach { knownWithdrawalStatuses[it.id] = it.status }
@@ -347,15 +455,24 @@ class ZivoViewModel(
         }
 
         val newItems = mutableListOf<ZivoNotificationItem>()
+        val newEventKeys = mutableSetOf<String>()
 
         deposits.forEach { d ->
             val prev = knownDepositStatuses[d.id]
-            if (prev != null && prev != d.status && d.status == "approved") {
+            val eventKey = "dep-${d.id}-${d.status}"
+            val st = d.status.lowercase()
+            if (prev != null && prev != d.status && (st == "approved" || st == "successful" || st == "completed") && eventKey !in persistedIds) {
+                newEventKeys.add(eventKey)
                 val msg = "Deposit of ${CurrencyUtils.formatPkr(d.amountPaisa)} has been credited to your wallet."
-                ZivoNotificationHelper.showNotification(appContext, d.id.hashCode(), "Deposit Credited", msg)
+                ZivoNotificationHelper.showLocalActivityAlert(
+                    appContext,
+                    d.id.hashCode(),
+                    "Deposit Credited",
+                    "Your deposit status is approved. Open zivo to view your wallet."
+                )
                 newItems.add(
                     ZivoNotificationItem(
-                        id = "dep-${d.id}-${d.status}",
+                        id = eventKey,
                         title = "Deposit Credited",
                         message = msg,
                         timestamp = DateFormatter.formatKarachiDateTime(d.createdAt),
@@ -368,18 +485,26 @@ class ZivoViewModel(
 
         withdrawals.forEach { w ->
             val prev = knownWithdrawalStatuses[w.id]
-            if (prev != null && prev != w.status && (w.status == "approved" || w.status == "rejected")) {
-                val approved = w.status == "approved"
+            val eventKey = "wd-${w.id}-${w.status}"
+            val st = w.status.lowercase()
+            if (prev != null && prev != w.status && (st == "approved" || st == "rejected") && eventKey !in persistedIds) {
+                newEventKeys.add(eventKey)
+                val approved = st == "approved"
                 val title = if (approved) "Withdrawal Approved" else "Withdrawal Rejected"
                 val msg = if (approved) {
-                    "Your withdrawal of ${CurrencyUtils.formatPkr(w.amountPaisa)} was sent to your payout wallet."
+                    "Your withdrawal of ${CurrencyUtils.formatPkr(w.amountPaisa)} was approved."
                 } else {
                     "Withdrawal of ${CurrencyUtils.formatPkr(w.amountPaisa)} was rejected & refunded. ${w.notes.orEmpty()}"
                 }
-                ZivoNotificationHelper.showNotification(appContext, w.id.hashCode(), title, msg)
+                ZivoNotificationHelper.showLocalActivityAlert(
+                    appContext,
+                    w.id.hashCode(),
+                    title,
+                    "A withdrawal status changed. Open zivo to review details."
+                )
                 newItems.add(
                     ZivoNotificationItem(
-                        id = "wd-${w.id}-${w.status}",
+                        id = eventKey,
                         title = title,
                         message = msg,
                         timestamp = DateFormatter.formatKarachiDateTime(w.createdAt),
@@ -391,13 +516,20 @@ class ZivoViewModel(
         }
 
         commissions.forEach { c ->
-            if (!knownCommissionIds.contains(c.id)) {
+            val eventKey = "com-${c.id}"
+            if (!knownCommissionIds.contains(c.id) && eventKey !in persistedIds) {
                 knownCommissionIds.add(c.id)
+                newEventKeys.add(eventKey)
                 val msg = "You earned ${CurrencyUtils.formatPkr(c.amountPaisa)} referral commission!"
-                ZivoNotificationHelper.showNotification(appContext, c.id.hashCode(), "Referral Commission Earned", msg)
+                ZivoNotificationHelper.showLocalActivityAlert(
+                    appContext,
+                    c.id.hashCode(),
+                    "Referral Commission Earned",
+                    "You received a new referral bonus. Open zivo to view details."
+                )
                 newItems.add(
                     ZivoNotificationItem(
-                        id = "com-${c.id}",
+                        id = eventKey,
                         title = "Commission Earned",
                         message = msg,
                         timestamp = DateFormatter.formatKarachiDateTime(c.createdAt),
@@ -407,6 +539,9 @@ class ZivoViewModel(
             }
         }
 
+        if (newEventKeys.isNotEmpty()) {
+            repo.prefs.addNotifiedEventIds(newEventKeys)
+        }
         if (newItems.isNotEmpty()) {
             _uiState.update {
                 it.copy(
@@ -423,9 +558,10 @@ class ZivoViewModel(
 
     // endregion
 
-    // region PIN Setup & Security
+    // region PIN & Security (with TOTP assurance)
 
     fun completeFirstTimePinSetup(pin: String) {
+        if (_uiState.value.isAdmin) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
@@ -447,6 +583,24 @@ class ZivoViewModel(
 
     fun dismissPinCelebration() {
         _uiState.update { it.copy(showPinCelebration = false) }
+    }
+
+    fun verifyTotpForSensitiveAction(code: String, onVerified: () -> Unit) {
+        val factorId = _uiState.value.verifiedTotpFactorId
+        if (factorId == null) {
+            onVerified()
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                repo.verifyTotp(factorId, code)
+                _uiState.update { it.copy(isLoading = false) }
+                onVerified()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Invalid 2FA code") }
+            }
+        }
     }
 
     fun resetWithdrawalPin(oldPin: String, newPin: String, onSuccess: () -> Unit) {
@@ -575,13 +729,19 @@ class ZivoViewModel(
 
     // endregion
 
-    // region Deposit, Withdrawal, Plans, Profile
+    // region Deposit (Bounded Backoff + Recovery), Withdrawal, Plans, Profile
 
-    fun beginDeposit(amountPaisa: Long, method: String = "cryptoeze") {
+    fun beginDeposit(amountPaisa: Long) {
+        if (depositInFlight) return
+        depositInFlight = true
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
-                val order = repo.beginDeposit(amountPaisa, method)
+                val idemKey = UUID.randomUUID().toString()
+                val order = repo.beginDeposit(amountPaisa, method = "qr", idempotencyKey = idemKey)
+                if (order.depositId.isNotBlank()) {
+                    repo.prefs.savePendingDepositId(order.depositId)
+                }
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -589,29 +749,79 @@ class ZivoViewModel(
                         activeDepositStatus = "pending"
                     )
                 }
-                startDepositPolling(order.depositId)
+                startBoundedDepositPolling(order.depositId)
             } catch (e: Exception) {
-                _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Unable to start deposit") }
+                _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Unable to create deposit order") }
+            } finally {
+                depositInFlight = false
             }
         }
     }
 
-    private fun startDepositPolling(depositId: String) {
-        if (depositId.isBlank()) return
+    private suspend fun recoverPendingDeposit() {
+        val savedId = repo.prefs.getPendingDepositId() ?: return
+        val rec = runCatching { repo.fetchDepositById(savedId) }.getOrNull() ?: return
+        val status = rec.status.lowercase()
+        if (status in terminalDepositStatuses) {
+            repo.prefs.savePendingDepositId(null)
+            _uiState.update {
+                it.copy(
+                    activeDepositOrder = BeginDepositResult(
+                        depositId = rec.id,
+                        displayId = rec.displayId,
+                        cryptoezeOrderId = rec.cryptoezeOrderId,
+                        amountPaisa = rec.amountPaisa
+                    ),
+                    activeDepositStatus = rec.status
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    activeDepositOrder = BeginDepositResult(
+                        depositId = rec.id,
+                        displayId = rec.displayId,
+                        cryptoezeOrderId = rec.cryptoezeOrderId,
+                        amountPaisa = rec.amountPaisa
+                    ),
+                    activeDepositStatus = rec.status
+                )
+            }
+            startBoundedDepositPolling(rec.id)
+        }
+    }
+
+    fun checkPendingDepositOnResume() {
+        val depositId = _uiState.value.activeDepositOrder?.depositId ?: return
+        viewModelScope.launch {
+            val rec = runCatching { repo.fetchDepositById(depositId) }.getOrNull() ?: return@launch
+            _uiState.update { it.copy(activeDepositStatus = rec.status) }
+            if (rec.status.lowercase() in terminalDepositStatuses) {
+                repo.prefs.savePendingDepositId(null)
+                depositPollJob?.cancel()
+                refreshDashboardData()
+            } else {
+                startBoundedDepositPolling(depositId)
+            }
+        }
+    }
+
+    private fun startBoundedDepositPolling(depositId: String) {
+        if (depositId.isBlank() || !isForegrounded) return
         depositPollJob?.cancel()
+        val backoffScheduleMs = listOf(5_000L, 5_000L, 8_000L, 12_000L, 18_000L, 25_000L, 25_000L, 25_000L, 25_000L, 25_000L)
         depositPollJob = viewModelScope.launch {
-            repeat(60) {
-                delay(5_000L)
-                try {
-                    val rec = repo.fetchDepositById(depositId)
-                    if (rec != null) {
-                        _uiState.update { it.copy(activeDepositStatus = rec.status) }
-                        if (rec.status == "approved" || rec.status == "rejected") {
-                            refreshDashboardData()
-                            return@launch
-                        }
+            for (waitMs in backoffScheduleMs) {
+                delay(waitMs)
+                if (!isForegrounded || !_uiState.value.isAuthenticated) break
+                val rec = runCatching { repo.fetchDepositById(depositId) }.getOrNull()
+                if (rec != null) {
+                    _uiState.update { it.copy(activeDepositStatus = rec.status) }
+                    if (rec.status.lowercase() in terminalDepositStatuses) {
+                        repo.prefs.savePendingDepositId(null)
+                        refreshDashboardData()
+                        return@launch
                     }
-                } catch (_: Exception) {
                 }
             }
         }
@@ -619,6 +829,9 @@ class ZivoViewModel(
 
     fun clearActiveDeposit() {
         depositPollJob?.cancel()
+        viewModelScope.launch {
+            repo.prefs.savePendingDepositId(null)
+        }
         _uiState.update { it.copy(activeDepositOrder = null, activeDepositStatus = null) }
         refreshDashboardData()
     }
@@ -651,10 +864,13 @@ class ZivoViewModel(
     }
 
     fun submitWithdrawal(amountPaisa: Long, walletId: String, pin: String, onSuccess: () -> Unit) {
+        if (withdrawalInFlight) return
+        withdrawalInFlight = true
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
-                repo.requestWithdrawal(amountPaisa, walletId, pin)
+                val idemKey = UUID.randomUUID().toString()
+                repo.requestWithdrawal(amountPaisa, walletId, pin, idempotencyKey = idemKey)
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -672,15 +888,20 @@ class ZivoViewModel(
                         errorMessage = e.message ?: "Withdrawal request failed"
                     )
                 }
+            } finally {
+                withdrawalInFlight = false
             }
         }
     }
 
     fun purchasePlan(plan: VipPlan) {
+        if (planPurchaseInFlight) return
+        planPurchaseInFlight = true
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
-                repo.purchasePlan(plan.id)
+                val idemKey = UUID.randomUUID().toString()
+                repo.purchasePlan(plan.id, idempotencyKey = idemKey)
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -690,11 +911,14 @@ class ZivoViewModel(
                 refreshDashboardData()
             } catch (e: Exception) {
                 _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Purchase failed") }
+            } finally {
+                planPurchaseInFlight = false
             }
         }
     }
 
     fun updateProfile(
+        fullName: String,
         phoneInput: String,
         whatsapp: String?,
         telegram: String?,
@@ -706,11 +930,12 @@ class ZivoViewModel(
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
                 val updated = repo.updateProfile(
-                    DateFormatter.normalizePhoneLocal10(phoneInput),
-                    whatsapp,
-                    telegram,
-                    facebook,
-                    dob
+                    fullName = fullName,
+                    phoneLocal = DateFormatter.normalizePhoneLocal10(phoneInput),
+                    whatsapp = whatsapp,
+                    telegram = telegram,
+                    facebook = facebook,
+                    dateOfBirth = dob
                 )
                 _uiState.update {
                     it.copy(
@@ -755,25 +980,6 @@ class ZivoViewModel(
         }
     }
 
-    fun uploadAvatar(uri: Uri) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            try {
-                val (updated, signedUrl) = repo.uploadAvatarFromUri(uri)
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        profile = updated,
-                        avatarUrl = signedUrl,
-                        successMessage = "Profile photo uploaded"
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Upload failed") }
-            }
-        }
-    }
-
     // endregion
 
     // region Admin Actions
@@ -785,6 +991,9 @@ class ZivoViewModel(
                 val overview = repo.fetchAdminOverview()
                 val earnings = repo.fetchAdminEarnings(14)
                 val pendingWithdrawals = repo.fetchAdminPendingWithdrawals()
+                val deposits = runCatching { repo.fetchAdminDeposits() }.getOrDefault(emptyList())
+                val users = runCatching { repo.fetchAdminUsers() }.getOrDefault(emptyList())
+                val plans = runCatching { repo.fetchAdminPlans() }.getOrDefault(emptyList())
                 val settings = repo.fetchAppSettings()
                 _uiState.update {
                     it.copy(
@@ -792,6 +1001,9 @@ class ZivoViewModel(
                         adminOverview = overview,
                         adminEarnings = earnings,
                         adminPendingWithdrawals = pendingWithdrawals,
+                        adminDeposits = deposits,
+                        adminUsers = users,
+                        adminPlans = plans,
                         appSettings = settings
                     )
                 }
@@ -813,9 +1025,35 @@ class ZivoViewModel(
                     )
                 }
                 loadAdminData()
-                refreshDashboardData()
             } catch (e: Exception) {
                 _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Action failed") }
+            }
+        }
+    }
+
+    fun saveAdminPlan(
+        existingId: String?,
+        name: String,
+        pricePaisa: Long,
+        commissionPercent: Double,
+        isActive: Boolean,
+        onDone: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                repo.saveAdminPlan(existingId, name, pricePaisa, commissionPercent, isActive)
+                val plans = repo.fetchAdminPlans()
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        adminPlans = plans,
+                        successMessage = if (existingId == null) "VIP plan created" else "VIP plan updated"
+                    )
+                }
+                onDone()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Failed to save plan") }
             }
         }
     }

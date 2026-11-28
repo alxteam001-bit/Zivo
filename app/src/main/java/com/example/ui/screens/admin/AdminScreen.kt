@@ -1,15 +1,10 @@
 package com.example.ui.screens.admin
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -20,9 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AdminEarningPoint
 import com.example.data.model.AppSettings
@@ -30,38 +25,42 @@ import com.example.data.model.WithdrawalRecord
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.utils.CurrencyUtils
-import com.example.utils.DateFormatter
 import com.example.viewmodel.ZivoUiState
 
 private enum class AdminTab(val label: String) {
     OVERVIEW("Overview"),
+    USERS("Users"),
     WITHDRAWALS("Withdrawals"),
-    SETTINGS("Settings")
+    DEPOSITS("Deposits"),
+    PLANS_LIMITS("Plans & Limits"),
+    SECURITY("Security")
 }
 
 @Composable
 fun AdminScreen(
     uiState: ZivoUiState,
-    onBack: () -> Unit,
     onLoadAdmin: () -> Unit,
     onReviewWithdrawal: (id: String, decision: String, notes: String?) -> Unit,
-    onSaveSettings: (AppSettings) -> Unit
+    onSavePlan: (existingId: String?, name: String, pricePaisa: Long, commissionPercent: Double, isActive: Boolean, onDone: () -> Unit) -> Unit,
+    onSaveSettings: (AppSettings) -> Unit,
+    onOpenPassword: () -> Unit,
+    onOpenTotp: () -> Unit,
+    onOpenDevices: () -> Unit,
+    onLogout: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
-
     LaunchedEffect(Unit) { onLoadAdmin() }
 
     var activeTab by remember { mutableStateOf(AdminTab.OVERVIEW) }
     var rejectTarget by remember { mutableStateOf<WithdrawalRecord?>(null) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DeepSpaceNavy)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         ZivoTopBar(
-            title = "Admin Panel",
-            onBack = onBack,
+            title = "zivo Admin",
             actions = {
                 IconButton(onClick = onLoadAdmin, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.Refresh, contentDescription = "Refresh admin", tint = GoldCrown)
@@ -80,20 +79,23 @@ fun AdminScreen(
             return
         }
 
-        TabRow(
+        ScrollableTabRow(
             selectedTabIndex = activeTab.ordinal,
-            containerColor = DarkCardNavy,
-            contentColor = GoldCrown
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = GoldCrown,
+            edgePadding = 12.dp
         ) {
             AdminTab.entries.forEach { tab ->
+                val pendingCount = uiState.adminPendingWithdrawals.count { it.status.equals("pending", ignoreCase = true) }
                 Tab(
                     selected = tab == activeTab,
                     onClick = { activeTab = tab },
                     text = {
-                        val badge = if (tab == AdminTab.WITHDRAWALS && uiState.adminPendingWithdrawals.isNotEmpty()) {
-                            " (${uiState.adminPendingWithdrawals.size})"
-                        } else ""
-                        Text("${tab.label}$badge", color = if (tab == activeTab) GoldCrown else TextSecondary)
+                        val badge = if (tab == AdminTab.WITHDRAWALS && pendingCount > 0) " ($pendingCount)" else ""
+                        Text(
+                            "${tab.label}$badge",
+                            color = if (tab == activeTab) GoldCrown else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 )
             }
@@ -101,16 +103,27 @@ fun AdminScreen(
 
         when (activeTab) {
             AdminTab.OVERVIEW -> AdminOverviewTab(uiState)
+            AdminTab.USERS -> AdminUsersTab(uiState.adminUsers)
             AdminTab.WITHDRAWALS -> AdminWithdrawalsTab(
                 withdrawals = uiState.adminPendingWithdrawals,
                 isLoading = uiState.isLoading,
                 onApprove = { onReviewWithdrawal(it.id, "approve", null) },
                 onRejectClick = { rejectTarget = it }
             )
-            AdminTab.SETTINGS -> AdminSettingsTab(
+            AdminTab.DEPOSITS -> AdminDepositsTab(uiState.adminDeposits)
+            AdminTab.PLANS_LIMITS -> AdminPlansAndLimitsTab(
+                plans = uiState.adminPlans,
                 settings = uiState.appSettings,
                 isLoading = uiState.isLoading,
-                onSave = onSaveSettings
+                onSavePlan = onSavePlan,
+                onSaveSettings = onSaveSettings
+            )
+            AdminTab.SECURITY -> AdminSecurityTab(
+                uiState = uiState,
+                onOpenPassword = onOpenPassword,
+                onOpenTotp = onOpenTotp,
+                onOpenDevices = onOpenDevices,
+                onLogoutClick = { showLogoutDialog = true }
             )
         }
     }
@@ -119,9 +132,9 @@ fun AdminScreen(
         var reason by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { rejectTarget = null },
-            containerColor = DarkCardNavy,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Reject Withdrawal") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -143,7 +156,7 @@ fun AdminScreen(
                         rejectTarget = null
                         onReviewWithdrawal(id, "reject", reason.ifBlank { "Rejected by admin" })
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = RedAlert, contentColor = TextPrimary),
+                    colors = ButtonDefaults.buttonColors(containerColor = RedAlert, contentColor = Color.White),
                     modifier = Modifier.testTag("confirm_reject_withdrawal")
                 ) {
                     Text("Reject & Refund")
@@ -151,10 +164,84 @@ fun AdminScreen(
             },
             dismissButton = {
                 TextButton(onClick = { rejectTarget = null }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         )
+    }
+
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Sign Out of Admin?") },
+            text = { Text("You can sign back in anytime.") },
+            confirmButton = {
+                Button(
+                    onClick = { showLogoutDialog = false; onLogout() },
+                    colors = ButtonDefaults.buttonColors(containerColor = RedAlert, contentColor = Color.White)
+                ) {
+                    Text("Logout")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminSecurityTab(
+    uiState: ZivoUiState,
+    onOpenPassword: () -> Unit,
+    onOpenTotp: () -> Unit,
+    onOpenDevices: () -> Unit,
+    onLogoutClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        GlassCard {
+            Text("Admin Session", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text(uiState.userEmail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        GlassCard(onClick = onOpenPassword) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Password, contentDescription = null, tint = AccentViolet)
+                Spacer(Modifier.width(12.dp))
+                Text("Change Admin Password", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Icon(Icons.Filled.ChevronRight, contentDescription = null)
+            }
+        }
+        GlassCard(onClick = onOpenTotp) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = EmeraldSoft)
+                Spacer(Modifier.width(12.dp))
+                Text("Authenticator 2FA", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                StatusBadge(if (uiState.hasVerifiedTotp) "active" else "pending")
+            }
+        }
+        GlassCard(onClick = onOpenDevices) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Devices, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.width(12.dp))
+                Text("Login Devices", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Icon(Icons.Filled.ChevronRight, contentDescription = null)
+            }
+        }
+        Button(
+            onClick = onLogoutClick,
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = RedAlert, contentColor = Color.White)
+        ) {
+            Text("Logout", fontWeight = FontWeight.Bold)
+        }
     }
 }
 
@@ -169,20 +256,20 @@ private fun AdminOverviewTab(uiState: ZivoUiState) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AdminKpiCard("Total Users", ov.totalUsers.toString(), ElectricBlue, Modifier.weight(1f))
+            AdminKpiCard("Total Users", ov.totalUsers.toString(), ElectricBlueDark, Modifier.weight(1f))
             AdminKpiCard("System Balance", CurrencyUtils.formatPkrCompact(ov.systemBalancePaisa), GoldCrown, Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AdminKpiCard("Total Deposits", CurrencyUtils.formatPkrCompact(ov.totalDepositsPaisa), EmeraldGreen, Modifier.weight(1f))
+            AdminKpiCard("Total Deposits", CurrencyUtils.formatPkrCompact(ov.totalDepositsPaisa), EmeraldSoft, Modifier.weight(1f))
             AdminKpiCard("Total Withdrawals", CurrencyUtils.formatPkrCompact(ov.totalWithdrawalsPaisa), AmberAlert, Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AdminKpiCard("Pending Deposits", ov.pendingDepositsCount.toString(), AccentVioletLight, Modifier.weight(1f))
+            AdminKpiCard("Pending Deposits", ov.pendingDepositsCount.toString(), AccentViolet, Modifier.weight(1f))
             AdminKpiCard("Pending Withdrawals", ov.pendingWithdrawalsCount.toString(), RedAlert, Modifier.weight(1f))
         }
 
         GlassCard {
-            Text("14-Day Earnings Analytics", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            Text("14-Day Earnings Analytics", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 LegendDot("Direct Plan Sales", AccentVioletLight)
@@ -191,7 +278,7 @@ private fun AdminOverviewTab(uiState: ZivoUiState) {
             Spacer(Modifier.height(14.dp))
 
             if (uiState.adminEarnings.isEmpty()) {
-                Text("No earnings timeline entries yet.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Text("No earnings timeline entries yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 EarningsBarChart(points = uiState.adminEarnings)
                 Spacer(Modifier.height(10.dp))
@@ -201,12 +288,12 @@ private fun AdminOverviewTab(uiState: ZivoUiState) {
                     Text(
                         "Direct: ${CurrencyUtils.formatPkrCompact(totalDirect)}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = AccentVioletLight
+                        color = AccentViolet
                     )
                     Text(
                         "Referral: ${CurrencyUtils.formatPkrCompact(totalRef)}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = EmeraldGreen
+                        color = EmeraldSoft
                     )
                 }
             }
@@ -236,7 +323,6 @@ private fun EarningsBarChart(points: List<AdminEarningPoint>) {
             val directH = (pt.directSalesPaisa.toFloat() / maxVal.toFloat()) * maxH
             val refH = (pt.referralSplitPaisa.toFloat() / maxVal.toFloat()) * maxH
 
-            // Referral bottom segment
             if (refH > 0f) {
                 drawRoundRect(
                     color = EmeraldGreen,
@@ -245,7 +331,6 @@ private fun EarningsBarChart(points: List<AdminEarningPoint>) {
                     cornerRadius = CornerRadius(4f, 4f)
                 )
             }
-            // Direct plan sales stacked on top
             if (directH > 0f) {
                 drawRoundRect(
                     color = AccentVioletLight,
@@ -259,11 +344,11 @@ private fun EarningsBarChart(points: List<AdminEarningPoint>) {
 }
 
 @Composable
-private fun LegendDot(label: String, color: androidx.compose.ui.graphics.Color) {
+private fun LegendDot(label: String, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(modifier = Modifier.size(10.dp).background(color, RoundedCornerShape(3.dp)))
         Spacer(Modifier.width(6.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -271,11 +356,11 @@ private fun LegendDot(label: String, color: androidx.compose.ui.graphics.Color) 
 private fun AdminKpiCard(
     title: String,
     value: String,
-    accent: androidx.compose.ui.graphics.Color,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     GlassCard(modifier = modifier) {
-        Text(title, style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+        Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(6.dp))
         Text(
             value,
@@ -283,191 +368,5 @@ private fun AdminKpiCard(
             color = accent,
             fontWeight = FontWeight.Bold
         )
-    }
-}
-
-@Composable
-private fun AdminWithdrawalsTab(
-    withdrawals: List<WithdrawalRecord>,
-    isLoading: Boolean,
-    onApprove: (WithdrawalRecord) -> Unit,
-    onRejectClick: (WithdrawalRecord) -> Unit
-) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (withdrawals.isEmpty()) {
-            item {
-                EmptyStateCard(
-                    icon = Icons.Filled.DoneAll,
-                    title = "No Pending Withdrawals",
-                    subtitle = "All payout requests have been reviewed."
-                )
-            }
-        } else {
-            items(withdrawals, key = { it.id }) { wd ->
-                GlassCard(borderColor = AmberAlert.copy(alpha = 0.45f)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                wd.userFullName ?: "User ${wd.userId.take(8)}",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
-                            )
-                            Text(
-                                "ID: ${wd.userDisplayId ?: wd.displayId}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
-                            )
-                        }
-                        Text(
-                            CurrencyUtils.formatPkr(wd.amountPaisa),
-                            style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = GoldCrown
-                        )
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "${wd.walletProvider?.uppercase().orEmpty()} • ${wd.walletAccountName.orEmpty()} (${wd.walletAccountNumber.orEmpty()})",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ElectricBlue
-                    )
-                    if (!wd.walletCnic.isNullOrBlank()) {
-                        Text(
-                            "CNIC: ${DateFormatter.formatCnic(wd.walletCnic)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary
-                        )
-                    }
-                    Text(
-                        DateFormatter.formatKarachiDateTime(wd.createdAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { onApprove(wd) },
-                            enabled = !isLoading,
-                            modifier = Modifier.weight(1f).height(46.dp).testTag("admin_approve_${wd.id}"),
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen, contentColor = DeepSpaceNavy)
-                        ) {
-                            Text("Approve", fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = { onRejectClick(wd) },
-                            enabled = !isLoading,
-                            modifier = Modifier.weight(1f).height(46.dp).testTag("admin_reject_${wd.id}"),
-                            border = BorderStroke(1.dp, RedAlert.copy(alpha = 0.6f))
-                        ) {
-                            Text("Reject", color = RedAlert, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdminSettingsTab(
-    settings: AppSettings,
-    isLoading: Boolean,
-    onSave: (AppSettings) -> Unit
-) {
-    var depositsEnabled by remember(settings) { mutableStateOf(settings.depositsEnabled) }
-    var withdrawalsEnabled by remember(settings) { mutableStateOf(settings.withdrawalsEnabled) }
-    var minDep by remember(settings) { mutableStateOf((settings.minDepositPaisa / 100L).toString()) }
-    var maxDep by remember(settings) { mutableStateOf((settings.maxDepositPaisa / 100L).toString()) }
-    var minWd by remember(settings) { mutableStateOf((settings.minWithdrawalPaisa / 100L).toString()) }
-    var maxWd by remember(settings) { mutableStateOf((settings.maxWithdrawalPaisa / 100L).toString()) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        GlassCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Deposits Enabled", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Switch(checked = depositsEnabled, onCheckedChange = { depositsEnabled = it })
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Withdrawals Enabled", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Switch(checked = withdrawalsEnabled, onCheckedChange = { withdrawalsEnabled = it })
-            }
-        }
-
-        GlassCard {
-            Text("Transaction Limits (PKR)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-            Spacer(Modifier.height(10.dp))
-            ZivoTextField(
-                value = minDep,
-                onValueChange = { minDep = it.filter(Char::isDigit) },
-                label = "Min Deposit (PKR)",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-            )
-            Spacer(Modifier.height(10.dp))
-            ZivoTextField(
-                value = maxDep,
-                onValueChange = { maxDep = it.filter(Char::isDigit) },
-                label = "Max Deposit (PKR)",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-            )
-            Spacer(Modifier.height(10.dp))
-            ZivoTextField(
-                value = minWd,
-                onValueChange = { minWd = it.filter(Char::isDigit) },
-                label = "Min Withdrawal (PKR)",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-            )
-            Spacer(Modifier.height(10.dp))
-            ZivoTextField(
-                value = maxWd,
-                onValueChange = { maxWd = it.filter(Char::isDigit) },
-                label = "Max Withdrawal (PKR)",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-            )
-        }
-
-        Button(
-            onClick = {
-                onSave(
-                    settings.copy(
-                        depositsEnabled = depositsEnabled,
-                        withdrawalsEnabled = withdrawalsEnabled,
-                        minDepositPaisa = (minDep.toLongOrNull() ?: 500L) * 100L,
-                        maxDepositPaisa = (maxDep.toLongOrNull() ?: 100000L) * 100L,
-                        minWithdrawalPaisa = (minWd.toLongOrNull() ?: 500L) * 100L,
-                        maxWithdrawalPaisa = (maxWd.toLongOrNull() ?: 50000L) * 100L
-                    )
-                )
-            },
-            enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth().height(52.dp).testTag("admin_save_settings_button"),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = TextPrimary)
-        ) {
-            Text("Save Settings", fontWeight = FontWeight.Bold)
-        }
     }
 }

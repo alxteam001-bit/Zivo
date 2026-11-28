@@ -1,18 +1,14 @@
 package com.example.data.repository
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import android.os.Build
 import com.example.data.local.SessionPreferences
 import com.example.data.model.*
 import com.example.data.remote.SupabaseClient
 import com.example.data.remote.SupabaseException
-import com.example.utils.DateFormatter
+import com.example.utils.AvatarHelper
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.util.Locale
 
 class ZivoRepository(
@@ -33,7 +29,23 @@ class ZivoRepository(
     suspend fun restoreSession(): AuthSession? {
         val saved = prefs.loadSession()
         client.currentSession = saved
+        if (saved != null) {
+            val valid = client.verifyCurrentSession()
+            if (!valid) {
+                client.currentSession = null
+                prefs.clearSession()
+                return null
+            }
+        }
         return saved
+    }
+
+    suspend fun verifySessionStillActive(): Boolean {
+        val valid = client.verifyCurrentSession()
+        if (!valid) {
+            logout()
+        }
+        return valid
     }
 
     // region Auth & Device Tracking
@@ -76,16 +88,19 @@ class ZivoRepository(
 
     suspend fun logout() {
         client.signOut()
+        AvatarHelper.invalidate()
         prefs.clearSession()
     }
 
     private suspend fun recordDeviceLogin(session: AuthSession) {
+        // Only record verified JWT session_id; never forge client random session UUIDs
+        val verifiedSid = session.sessionId?.takeIf { it.isNotBlank() } ?: return
         try {
             val deviceName = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})"
             val payload = JSONObject().apply {
                 put("user_id", session.userId)
                 put("device_info", deviceName)
-                put("session_id", session.sessionId ?: "android-${System.currentTimeMillis()}")
+                put("session_id", verifiedSid)
                 put("is_active", true)
             }
             client.insert("device_logins", payload)
@@ -95,7 +110,7 @@ class ZivoRepository(
 
     // endregion
 
-    // region Profile & Avatars
+    // region Profile & Preset Avatars (with legacy private signed URL fallback)
 
     suspend fun fetchProfile(): UserProfile {
         val uid = client.currentSession?.userId ?: throw SupabaseException("Not signed in", 401)
@@ -107,7 +122,7 @@ class ZivoRepository(
     }
 
     suspend fun resolveAvatarUrl(avatarKey: String?, forceRefresh: Boolean = false): String? {
-        return com.example.utils.AvatarHelper.getSignedAvatarUrl(
+        return AvatarHelper.getSignedAvatarUrl(
             client = client,
             avatarKey = avatarKey,
             forceRefresh = forceRefresh
@@ -115,6 +130,7 @@ class ZivoRepository(
     }
 
     suspend fun updateProfile(
+        fullName: String,
         phoneLocal: String,
         whatsapp: String?,
         telegram: String?,
@@ -123,6 +139,7 @@ class ZivoRepository(
     ): UserProfile {
         val uid = client.currentSession?.userId ?: throw SupabaseException("Not signed in", 401)
         val payload = JSONObject().apply {
+            if (fullName.isNotBlank()) put("full_name", fullName.trim())
             put("phone_local", phoneLocal)
             put("whatsapp", whatsapp?.ifBlank { JSONObject.NULL } ?: JSONObject.NULL)
             put("telegram", telegram?.ifBlank { JSONObject.NULL } ?: JSONObject.NULL)
@@ -137,51 +154,8 @@ class ZivoRepository(
         val uid = client.currentSession?.userId ?: throw SupabaseException("Not signed in", 401)
         val payload = JSONObject().apply { put("avatar_key", presetKey) }
         val arr = client.update("profiles", "id=eq.$uid", payload)
-        com.example.utils.AvatarHelper.invalidate()
+        AvatarHelper.invalidate()
         return if (arr.length() > 0) parseProfile(arr.getJSONObject(0)) else fetchProfile()
-    }
-
-    suspend fun uploadAvatarFromUri(uri: Uri): Pair<UserProfile, String?> {
-        val uid = client.currentSession?.userId ?: throw SupabaseException("Not signed in", 401)
-        val jpegBytes = compressAvatarToJpeg(uri)
-
-        val objectPath = "$uid/avatar_${System.currentTimeMillis()}.jpg"
-        val uploadedKey = client.uploadAvatar(objectPath, jpegBytes, "image/jpeg")
-        com.example.utils.AvatarHelper.invalidate(uploadedKey)
-        val payload = JSONObject().apply { put("avatar_key", uploadedKey) }
-        val arr = client.update("profiles", "id=eq.$uid", payload)
-        val profile = if (arr.length() > 0) parseProfile(arr.getJSONObject(0)) else fetchProfile()
-        val signed = resolveAvatarUrl(uploadedKey, forceRefresh = true)
-        return profile to signed
-    }
-
-    private fun compressAvatarToJpeg(uri: Uri): ByteArray {
-        val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
-            val buf = ByteArrayOutputStream()
-            input.copyTo(buf)
-            buf.toByteArray()
-        } ?: throw SupabaseException("Unable to read selected image")
-
-        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-            ?: return rawBytes
-
-        val maxDim = 512
-        val scale = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height, 1f)
-        val target = if (scale < 1f) {
-            Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * scale).toInt().coerceAtLeast(1),
-                (decoded.height * scale).toInt().coerceAtLeast(1),
-                true
-            )
-        } else {
-            decoded
-        }
-        val out = ByteArrayOutputStream()
-        target.compress(Bitmap.CompressFormat.JPEG, 86, out)
-        if (target !== decoded) target.recycle()
-        decoded.recycle()
-        return out.toByteArray()
     }
 
     // endregion
@@ -223,7 +197,6 @@ class ZivoRepository(
             WalletSnapshot(balancePaisa = balance)
         }
 
-        // Hydrate active plan from plan_purchases if RPC omitted it
         if (snapshot.activePlanName == null) {
             val purchases = runCatching {
                 client.select("plan_purchases", "user_id=eq.$uid&order=created_at.desc&limit=1&select=plan_id,plans(name)")
@@ -331,25 +304,45 @@ class ZivoRepository(
 
     // region Deposits & Withdrawals & Payout Wallets
 
-    suspend fun beginDeposit(amountPaisa: Long, method: String = "cryptoeze"): BeginDepositResult {
+    suspend fun beginDeposit(
+        amountPaisa: Long,
+        method: String = "qr",
+        idempotencyKey: String? = null
+    ): BeginDepositResult {
         val payload = JSONObject().apply {
             put("p_amount_paisa", amountPaisa)
             put("p_method", method)
         }
-        val res = client.rpc("begin_deposit", payload)
+        val res = client.rpc("begin_deposit", payload, idempotencyKey = idempotencyKey)
         val obj = unwrapJsonObject(res) ?: JSONObject()
+        val rawUrl = obj.optString("payment_url")
+            .ifBlank { obj.optString("checkout_url") }
+            .ifBlank { obj.optString("redirect_url") }
+            .ifBlank { obj.optString("cryptoeze_url") }
+            .ifBlank { obj.optString("url") }
+            .takeIf { it.isNotBlank() && it != "null" }
+
+        val safeUrl = rawUrl?.takeIf { isApprovedCheckoutUrl(it) }
         return BeginDepositResult(
             depositId = obj.optString("deposit_id").ifBlank { obj.optString("id") },
             displayId = obj.optString("display_id"),
             cryptoezeOrderId = obj.optString("cryptoeze_order_id").takeIf { it.isNotBlank() && it != "null" },
-            paymentUrl = obj.optString("payment_url")
-                .ifBlank { obj.optString("checkout_url") }
-                .ifBlank { obj.optString("redirect_url") }
-                .ifBlank { obj.optString("cryptoeze_url") }
-                .ifBlank { obj.optString("url") }
-                .takeIf { it.isNotBlank() && it != "null" },
+            paymentUrl = safeUrl,
             amountPaisa = obj.optLong("amount_paisa", amountPaisa)
         )
+    }
+
+    fun isApprovedCheckoutUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return false
+        return try {
+            val uri = java.net.URI(trimmed)
+            val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+            val host = uri.host?.lowercase(Locale.US) ?: return false
+            scheme == "https" && !host.startsWith("127.") && host != "localhost" && !host.startsWith("192.168.") && !host.startsWith("10.")
+        } catch (_: Exception) {
+            false
+        }
     }
 
     suspend fun fetchDeposits(): List<DepositRecord> {
@@ -394,13 +387,18 @@ class ZivoRepository(
         return parsePayoutWallet(arr.getJSONObject(0))
     }
 
-    suspend fun requestWithdrawal(amountPaisa: Long, walletId: String, pin: String) {
+    suspend fun requestWithdrawal(
+        amountPaisa: Long,
+        walletId: String,
+        pin: String,
+        idempotencyKey: String? = null
+    ) {
         val payload = JSONObject().apply {
             put("p_amount_paisa", amountPaisa)
             put("p_wallet_id", walletId)
             put("p_pin", pin)
         }
-        client.rpc("request_withdrawal", payload)
+        client.rpc("request_withdrawal", payload, idempotencyKey = idempotencyKey)
     }
 
     suspend fun fetchWithdrawals(): List<WithdrawalRecord> {
@@ -415,37 +413,47 @@ class ZivoRepository(
 
     suspend fun fetchPlans(): List<VipPlan> {
         val arr = client.select("plans", "is_active=eq.true&order=price_paisa.asc&select=*")
+        return List(arr.length()) { i -> parsePlan(arr.getJSONObject(i)) }
+    }
+
+    suspend fun fetchMyPlanPurchases(): List<PlanPurchase> {
+        val uid = client.currentSession?.userId ?: return emptyList()
+        val arr = client.select("plan_purchases", "user_id=eq.$uid&order=created_at.desc&select=*,plans(name)")
         return List(arr.length()) { i ->
             val o = arr.getJSONObject(i)
-            VipPlan(
+            PlanPurchase(
                 id = o.optString("id"),
-                name = o.optString("name"),
-                pricePaisa = o.optLong("price_paisa", 0L),
-                commissionPercent = o.optDouble("commission_percent", 0.0),
-                isActive = o.optBoolean("is_active", true),
-                validityDays = o.optInt("validity_days", o.optInt("duration_days", 0)).takeIf { it > 0 },
-                dailyRatePaisa = o.optLong(
-                    "daily_rate_paisa",
-                    o.optLong("daily_profit_paisa", o.optLong("daily_return_paisa", 0L))
-                ).takeIf { it > 0 },
-                description = o.optString("description").takeIf { it.isNotBlank() && it != "null" }
+                userId = o.optString("user_id"),
+                planId = o.optString("plan_id"),
+                planName = o.optJSONObject("plans")?.optString("name").orEmpty().ifBlank { "VIP Plan" },
+                amountPaisa = o.optLong("amount_paisa", 0L),
+                createdAt = o.optString("created_at").takeIf { it.isNotBlank() && it != "null" }
             )
         }
     }
 
-    suspend fun purchasePlan(planId: String) {
-        client.rpc("purchase_plan", JSONObject().apply { put("p_plan_id", planId) })
+    suspend fun purchasePlan(planId: String, idempotencyKey: String? = null) {
+        client.rpc(
+            "purchase_plan",
+            JSONObject().apply { put("p_plan_id", planId) },
+            idempotencyKey = idempotencyKey
+        )
     }
 
     suspend fun fetchReferralCommissions(): List<ReferralCommission> {
         val uid = client.currentSession?.userId ?: return emptyList()
-        val arr = client.select("referral_commissions", "referrer_id=eq.$uid&order=created_at.desc&select=*")
+        val arr = client.select(
+            "referral_commissions",
+            "referrer_id=eq.$uid&order=created_at.desc&select=*,profiles:referee_id(display_id)"
+        )
         return List(arr.length()) { i ->
             val o = arr.getJSONObject(i)
+            val refDisplay = o.optJSONObject("profiles")?.optString("display_id").orEmpty()
             ReferralCommission(
                 id = o.optString("id"),
                 referrerId = o.optString("referrer_id"),
                 refereeId = o.optString("referee_id"),
+                refereeDisplayId = refDisplay,
                 planPurchaseId = o.optString("plan_purchase_id").takeIf { it.isNotBlank() && it != "null" },
                 amountPaisa = o.optLong("amount_paisa", 0L),
                 createdAt = o.optString("created_at").takeIf { it.isNotBlank() && it != "null" }
@@ -468,6 +476,8 @@ class ZivoRepository(
                 displayId = n.optString("display_id"),
                 level = n.optInt("level", 1),
                 earnedPaisa = n.optLong("earned_paisa", n.optLong("commission_paisa", 0L)),
+                purchasedPlanName = n.optString("plan_name").takeIf { it.isNotBlank() && it != "null" },
+                depositSummaryPaisa = n.optLong("deposit_summary_paisa", n.optLong("total_deposits_paisa", 0L)),
                 joinedAt = n.optString("created_at").takeIf { it.isNotBlank() && it != "null" }
             )
         }
@@ -480,7 +490,7 @@ class ZivoRepository(
 
     // endregion
 
-    // region App Settings
+    // region App Settings & Public GitHub Releases
 
     suspend fun fetchAppSettings(): AppSettings {
         val arr = client.select("app_settings", "select=*")
@@ -495,11 +505,13 @@ class ZivoRepository(
             for (i in 0 until arr.length()) {
                 val row = arr.getJSONObject(i)
                 val k = row.optString(keyCol).trim()
-                val rawVal = row.opt(valCol)
-                val v = when (rawVal) {
-                    null, JSONObject.NULL -> ""
-                    is JSONObject -> rawVal.optString("value", rawVal.toString())
-                    else -> rawVal.toString().trim().trim('"')
+                val rawVal: Any? = row.opt(valCol)
+                val v = if (rawVal == null || rawVal == JSONObject.NULL) {
+                    ""
+                } else if (rawVal is JSONObject) {
+                    rawVal.optString("value", rawVal.toString())
+                } else {
+                    rawVal.toString().trim().trim('"')
                 }
                 if (k.isNotBlank() && v != "null") map[k] = v
             }
@@ -513,7 +525,10 @@ class ZivoRepository(
                 appLatestVersion = map["app_latest_version"] ?: "1.0.0",
                 appMinVersion = map["app_min_version"] ?: "1.0.0",
                 apkDownloadUrl = map["apk_download_url"] ?: "",
-                releaseNotes = map["release_notes"] ?: ""
+                releaseNotes = map["release_notes"] ?: "",
+                githubReleasesRepo = map["github_releases_repo"] ?: "",
+                expectedApkSha256 = map["apk_sha256"] ?: "",
+                expectedCertSha256 = map["apk_signing_cert_sha256"] ?: ""
             )
         } else {
             AppSettings(
@@ -526,8 +541,41 @@ class ZivoRepository(
                 appLatestVersion = first.optString("app_latest_version", "1.0.0"),
                 appMinVersion = first.optString("app_min_version", "1.0.0"),
                 apkDownloadUrl = first.optString("apk_download_url", ""),
-                releaseNotes = first.optString("release_notes", "")
+                releaseNotes = first.optString("release_notes", ""),
+                githubReleasesRepo = first.optString("github_releases_repo", ""),
+                expectedApkSha256 = first.optString("apk_sha256", ""),
+                expectedCertSha256 = first.optString("apk_signing_cert_sha256", "")
             )
+        }
+    }
+
+    suspend fun fetchLatestGitHubRelease(repoSlug: String): AppSettings? {
+        val clean = repoSlug.trim().trim('/')
+        if (!clean.contains("/")) return null
+        return try {
+            val raw = client.fetchPublicJson("https://api.github.com/repos/$clean/releases/latest")
+            val obj = JSONObject(raw)
+            val tag = obj.optString("tag_name").removePrefix("v").trim()
+            val body = obj.optString("body").trim()
+            val assets = obj.optJSONArray("assets") ?: JSONArray()
+            var apkUrl = ""
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                val name = asset.optString("name")
+                val dl = asset.optString("browser_download_url")
+                if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("https://")) {
+                    apkUrl = dl
+                    break
+                }
+            }
+            if (tag.isBlank() || apkUrl.isBlank()) return null
+            AppSettings(
+                appLatestVersion = tag,
+                apkDownloadUrl = apkUrl,
+                releaseNotes = body
+            )
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -588,7 +636,7 @@ class ZivoRepository(
     suspend fun fetchAdminPendingWithdrawals(): List<WithdrawalRecord> {
         val arr = client.select(
             "withdrawals",
-            "status=eq.pending&order=created_at.asc&select=*,profiles(full_name,display_id),payout_wallets(provider,account_name,account_number,cnic)"
+            "order=created_at.desc&limit=100&select=*,profiles(full_name,display_id),payout_wallets(provider,account_name,account_number,cnic)"
         )
         return List(arr.length()) { i ->
             val o = arr.getJSONObject(i)
@@ -602,6 +650,108 @@ class ZivoRepository(
                 walletAccountNumber = wallet?.optString("account_number")?.takeIf { it.isNotBlank() },
                 walletCnic = wallet?.optString("cnic")?.takeIf { it.isNotBlank() }
             )
+        }
+    }
+
+    suspend fun fetchAdminDeposits(): List<DepositRecord> {
+        val arr = client.select("deposits", "order=created_at.desc&limit=100&select=*")
+        return List(arr.length()) { i -> parseDeposit(arr.getJSONObject(i)) }
+    }
+
+    suspend fun fetchAdminUsers(): List<AdminUserSummary> {
+        val profilesArr = client.select("profiles", "order=created_at.desc&limit=100&select=*")
+        val walletsArr = runCatching { client.select("wallet_accounts", "select=user_id,balance_paisa") }.getOrDefault(JSONArray())
+        val purchasesArr = runCatching { client.select("plan_purchases", "select=user_id,plans(name)") }.getOrDefault(JSONArray())
+        val commissionsArr = runCatching { client.select("referral_commissions", "select=referrer_id,amount_paisa") }.getOrDefault(JSONArray())
+        val depositsArr = runCatching { client.select("deposits", "select=user_id,amount_paisa,status") }.getOrDefault(JSONArray())
+        val withdrawalsArr = runCatching { client.select("withdrawals", "select=user_id,amount_paisa,status") }.getOrDefault(JSONArray())
+
+        val balanceMap = mutableMapOf<String, Long>()
+        for (i in 0 until walletsArr.length()) {
+            val w = walletsArr.getJSONObject(i)
+            balanceMap[w.optString("user_id")] = w.optLong("balance_paisa", 0L)
+        }
+
+        val planMap = mutableMapOf<String, MutableList<String>>()
+        for (i in 0 until purchasesArr.length()) {
+            val p = purchasesArr.getJSONObject(i)
+            val uid = p.optString("user_id")
+            val name = p.optJSONObject("plans")?.optString("name").orEmpty().ifBlank { "VIP" }
+            planMap.getOrPut(uid) { mutableListOf() }.add(name)
+        }
+
+        val commMap = mutableMapOf<String, Pair<Int, Long>>()
+        for (i in 0 until commissionsArr.length()) {
+            val c = commissionsArr.getJSONObject(i)
+            val uid = c.optString("referrer_id")
+            val cur = commMap[uid] ?: (0 to 0L)
+            commMap[uid] = (cur.first + 1) to (cur.second + c.optLong("amount_paisa", 0L))
+        }
+
+        val depSumMap = mutableMapOf<String, Long>()
+        for (i in 0 until depositsArr.length()) {
+            val d = depositsArr.getJSONObject(i)
+            val st = d.optString("status").lowercase(Locale.US)
+            if (st == "approved" || st == "completed") {
+                val uid = d.optString("user_id")
+                depSumMap[uid] = (depSumMap[uid] ?: 0L) + d.optLong("amount_paisa", 0L)
+            }
+        }
+
+        val wdSumMap = mutableMapOf<String, Long>()
+        for (i in 0 until withdrawalsArr.length()) {
+            val w = withdrawalsArr.getJSONObject(i)
+            val st = w.optString("status").lowercase(Locale.US)
+            if (st == "approved" || st == "completed") {
+                val uid = w.optString("user_id")
+                wdSumMap[uid] = (wdSumMap[uid] ?: 0L) + w.optLong("amount_paisa", 0L)
+            }
+        }
+
+        return List(profilesArr.length()) { i ->
+            val p = profilesArr.getJSONObject(i)
+            val uid = p.optString("id")
+            val plans = planMap[uid].orEmpty()
+            val comm = commMap[uid] ?: (0 to 0L)
+            AdminUserSummary(
+                id = uid,
+                displayId = p.optString("display_id"),
+                fullName = p.optString("full_name"),
+                phoneLocal = p.optString("phone_local"),
+                createdAt = p.optString("created_at").takeIf { it.isNotBlank() && it != "null" },
+                balancePaisa = balanceMap[uid] ?: 0L,
+                activePlanName = plans.lastOrNull(),
+                purchasedPlansCount = plans.size,
+                referralCount = comm.first,
+                commissionEarnedPaisa = comm.second,
+                totalDepositsPaisa = depSumMap[uid] ?: 0L,
+                totalWithdrawalsPaisa = wdSumMap[uid] ?: 0L
+            )
+        }
+    }
+
+    suspend fun fetchAdminPlans(): List<VipPlan> {
+        val arr = client.select("plans", "order=price_paisa.asc&select=*")
+        return List(arr.length()) { i -> parsePlan(arr.getJSONObject(i)) }
+    }
+
+    suspend fun saveAdminPlan(
+        existingId: String?,
+        name: String,
+        pricePaisa: Long,
+        commissionPercent: Double,
+        isActive: Boolean
+    ) {
+        val payload = JSONObject().apply {
+            put("name", name.trim())
+            put("price_paisa", pricePaisa)
+            put("commission_percent", commissionPercent)
+            put("is_active", isActive)
+        }
+        if (existingId.isNullOrBlank()) {
+            client.insert("plans", payload)
+        } else {
+            client.update("plans", "id=eq.$existingId", payload)
         }
     }
 
@@ -671,6 +821,20 @@ class ZivoRepository(
         else -> false
     }
 
+    private fun parsePlan(o: JSONObject) = VipPlan(
+        id = o.optString("id"),
+        name = o.optString("name"),
+        pricePaisa = o.optLong("price_paisa", 0L),
+        commissionPercent = o.optDouble("commission_percent", 0.0),
+        isActive = o.optBoolean("is_active", true),
+        validityDays = o.optInt("validity_days", o.optInt("duration_days", 0)).takeIf { it > 0 },
+        dailyRatePaisa = o.optLong(
+            "daily_rate_paisa",
+            o.optLong("daily_profit_paisa", o.optLong("daily_return_paisa", 0L))
+        ).takeIf { it > 0 },
+        description = o.optString("description").takeIf { it.isNotBlank() && it != "null" }
+    )
+
     private fun parseProfile(o: JSONObject) = UserProfile(
         id = o.optString("id"),
         fullName = o.optString("full_name"),
@@ -689,7 +853,7 @@ class ZivoRepository(
         displayId = o.optString("display_id"),
         userId = o.optString("user_id"),
         amountPaisa = o.optLong("amount_paisa", 0L),
-        paymentMethod = o.optString("payment_method", "cryptoeze"),
+        paymentMethod = o.optString("payment_method", "qr"),
         status = o.optString("status", "pending"),
         cryptoezeOrderId = o.optString("cryptoeze_order_id").takeIf { it.isNotBlank() && it != "null" },
         gatewayReference = o.optString("gateway_reference").takeIf { it.isNotBlank() && it != "null" },
@@ -725,6 +889,7 @@ class ZivoRepository(
         locationCountry = o.optString("location_country").takeIf { it != "null" }.orEmpty(),
         deviceInfo = o.optString("device_info").takeIf { it != "null" }.orEmpty(),
         sessionId = o.optString("session_id"),
+        createdAt = o.optString("created_at").takeIf { it.isNotBlank() && it != "null" },
         lastActive = o.optString("last_active").takeIf { it.isNotBlank() && it != "null" },
         isActive = o.optBoolean("is_active", true)
     )

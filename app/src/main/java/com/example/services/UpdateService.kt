@@ -5,8 +5,16 @@ import android.os.Build
 import com.example.BuildConfig
 import com.example.data.model.AppSettings
 import com.example.data.model.AppUpdateState
+import java.util.Locale
 
 object UpdateService {
+
+    private val trustedDownloadHosts = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "zivo.us.ci"
+    )
 
     fun getInstalledAppVersion(context: Context): String {
         return try {
@@ -25,6 +33,21 @@ object UpdateService {
         }
     }
 
+    fun isTrustedUpdateUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return false
+        return try {
+            val parsed = java.net.URI(trimmed)
+            val scheme = parsed.scheme?.lowercase(Locale.US) ?: return false
+            val host = parsed.host?.lowercase(Locale.US) ?: return false
+            scheme == "https" && trustedDownloadHosts.any { allowed ->
+                host == allowed || host.endsWith(".$allowed")
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun checkForUpdate(
         settings: AppSettings,
         currentVersion: String = BuildConfig.VERSION_NAME
@@ -40,7 +63,9 @@ object UpdateService {
                 releaseNotes = settings.releaseNotes.ifBlank {
                     "Critical security and compatibility updates are required to continue using zivo."
                 },
-                downloadUrl = url
+                downloadUrl = url,
+                expectedSha256 = settings.expectedApkSha256,
+                expectedCertSha256 = settings.expectedCertSha256
             )
         }
 
@@ -50,7 +75,9 @@ object UpdateService {
                 releaseNotes = settings.releaseNotes.ifBlank {
                     "A new version of zivo is available with performance and stability improvements."
                 },
-                downloadUrl = url
+                downloadUrl = url,
+                expectedSha256 = settings.expectedApkSha256,
+                expectedCertSha256 = settings.expectedCertSha256
             )
         }
 

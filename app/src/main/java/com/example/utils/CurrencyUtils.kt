@@ -1,9 +1,10 @@
 package com.example.utils
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Locale
-import kotlin.math.roundToLong
 
 object CurrencyUtils {
     private val symbols = DecimalFormatSymbols(Locale.US)
@@ -34,8 +35,14 @@ object CurrencyUtils {
     fun pkrInputToPaisa(input: String): Long? {
         val cleaned = input.trim().replace(",", "")
         if (cleaned.isEmpty()) return null
-        val value = cleaned.toDoubleOrNull() ?: return null
-        if (value <= 0.0) return null
-        return (value * 100.0).roundToLong()
+        return try {
+            val bd = BigDecimal(cleaned)
+            if (bd <= BigDecimal.ZERO) return null
+            bd.multiply(BigDecimal(100))
+                .setScale(0, RoundingMode.HALF_UP)
+                .longValueExact()
+        } catch (_: Exception) {
+            null
+        }
     }
 }

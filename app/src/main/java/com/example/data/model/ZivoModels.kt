@@ -35,7 +35,7 @@ data class DepositRecord(
     val displayId: String = "",
     val userId: String = "",
     val amountPaisa: Long = 0L,
-    val paymentMethod: String = "cryptoeze",
+    val paymentMethod: String = "qr",
     val status: String = "pending",
     val cryptoezeOrderId: String? = null,
     val gatewayReference: String? = null,
@@ -81,10 +81,20 @@ data class VipPlan(
     val description: String? = null
 )
 
+data class PlanPurchase(
+    val id: String = "",
+    val userId: String = "",
+    val planId: String = "",
+    val planName: String = "",
+    val amountPaisa: Long = 0L,
+    val createdAt: String? = null
+)
+
 data class ReferralCommission(
     val id: String = "",
     val referrerId: String = "",
     val refereeId: String = "",
+    val refereeDisplayId: String = "",
     val planPurchaseId: String? = null,
     val amountPaisa: Long = 0L,
     val createdAt: String? = null
@@ -96,6 +106,8 @@ data class ReferralNode(
     val displayId: String = "",
     val level: Int = 1,
     val earnedPaisa: Long = 0L,
+    val purchasedPlanName: String? = null,
+    val depositSummaryPaisa: Long = 0L,
     val joinedAt: String? = null
 )
 
@@ -113,21 +125,25 @@ data class DeviceLogin(
     val locationCountry: String = "",
     val deviceInfo: String = "",
     val sessionId: String = "",
+    val createdAt: String? = null,
     val lastActive: String? = null,
     val isActive: Boolean = true
 )
 
 data class AppSettings(
-    val minDepositPaisa: Long = 50000L,      // Rs 500 default fallback
-    val maxDepositPaisa: Long = 10000000L,   // Rs 100,000
-    val minWithdrawalPaisa: Long = 50000L,   // Rs 500
-    val maxWithdrawalPaisa: Long = 5000000L, // Rs 50,000
+    val minDepositPaisa: Long = 50000L,
+    val maxDepositPaisa: Long = 10000000L,
+    val minWithdrawalPaisa: Long = 50000L,
+    val maxWithdrawalPaisa: Long = 5000000L,
     val depositsEnabled: Boolean = true,
     val withdrawalsEnabled: Boolean = true,
     val appLatestVersion: String = "1.0.0",
     val appMinVersion: String = "1.0.0",
     val apkDownloadUrl: String = "",
-    val releaseNotes: String = ""
+    val releaseNotes: String = "",
+    val githubReleasesRepo: String = "",
+    val expectedApkSha256: String = "",
+    val expectedCertSha256: String = ""
 )
 
 data class PinLockStatus(
@@ -158,6 +174,21 @@ data class AdminEarningPoint(
     val directSalesPaisa: Long = 0L,
     val referralSplitPaisa: Long = 0L,
     val totalPaisa: Long = 0L
+)
+
+data class AdminUserSummary(
+    val id: String = "",
+    val displayId: String = "",
+    val fullName: String = "",
+    val phoneLocal: String = "",
+    val createdAt: String? = null,
+    val balancePaisa: Long = 0L,
+    val activePlanName: String? = null,
+    val purchasedPlansCount: Int = 0,
+    val referralCount: Int = 0,
+    val commissionEarnedPaisa: Long = 0L,
+    val totalDepositsPaisa: Long = 0L,
+    val totalWithdrawalsPaisa: Long = 0L
 )
 
 data class MfaFactor(
@@ -195,7 +226,7 @@ sealed class RecordItem {
 
     data class Commission(val record: ReferralCommission) : RecordItem() {
         override val id: String get() = record.id
-        override val displayId: String get() = record.planPurchaseId ?: record.id
+        override val displayId: String get() = record.refereeDisplayId
         override val amountPaisa: Long get() = record.amountPaisa
         override val createdAt: String? get() = record.createdAt
     }
@@ -214,13 +245,25 @@ sealed class AppUpdateState {
     data class Optional(
         val latestVersion: String,
         val releaseNotes: String,
-        val downloadUrl: String
+        val downloadUrl: String,
+        val expectedSha256: String = "",
+        val expectedCertSha256: String = ""
     ) : AppUpdateState()
 
     data class Mandatory(
         val minVersion: String,
         val latestVersion: String,
         val releaseNotes: String,
-        val downloadUrl: String
+        val downloadUrl: String,
+        val expectedSha256: String = "",
+        val expectedCertSha256: String = ""
     ) : AppUpdateState()
+}
+
+sealed class ApkDownloadState {
+    data object Idle : ApkDownloadState()
+    data class Downloading(val progress: Float, val downloadedBytes: Long, val totalBytes: Long) : ApkDownloadState()
+    data object Verifying : ApkDownloadState()
+    data class ReadyToInstall(val filePath: String) : ApkDownloadState()
+    data class Failed(val reason: String) : ApkDownloadState()
 }

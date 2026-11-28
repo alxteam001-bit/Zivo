@@ -1,9 +1,5 @@
 package com.example.ui.screens.account
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,6 +9,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,6 +25,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import com.example.utils.CurrencyUtils
+import com.example.utils.DateFormatter
 import com.example.viewmodel.ZivoUiState
 
 @Composable
@@ -35,12 +35,14 @@ fun AccountHubScreen(
     onCopyMessage: (String) -> Unit,
     onRefreshAvatar: () -> Unit,
     onSelectPresetAvatar: (String) -> Unit,
-    onUploadAvatar: (Uri) -> Unit,
-    onUpdateProfile: (phone: String, whatsapp: String?, telegram: String?, facebook: String?, dob: String?, onDone: () -> Unit) -> Unit,
+    onToggleBalance: () -> Unit,
+    onOpenDeposit: () -> Unit,
+    onOpenWithdraw: () -> Unit,
+    onUpdateProfile: (fullName: String, phone: String, whatsapp: String?, telegram: String?, facebook: String?, dob: String?, onDone: () -> Unit) -> Unit,
+    onOpenRecords: () -> Unit,
     onOpenInvite: () -> Unit,
     onOpenSecurity: () -> Unit,
     onOpenDevices: () -> Unit,
-    onOpenAdmin: () -> Unit,
     onLogout: () -> Unit
 ) {
     LaunchedEffect(uiState.profile.avatarKey) {
@@ -51,25 +53,15 @@ fun AccountHubScreen(
     var showEditProfileDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri ->
-            uri?.let {
-                showAvatarSheet = false
-                onUploadAvatar(it)
-            }
-        }
-    )
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(DeepSpaceNavy),
+            .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("My Account", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+            Text("My Account", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground)
         }
 
         item {
@@ -97,7 +89,7 @@ fun AccountHubScreen(
                                 .background(AccentViolet),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Filled.CameraAlt, contentDescription = "Change avatar", tint = TextPrimary, modifier = Modifier.size(12.dp))
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = "Choose preset avatar", tint = Color.White, modifier = Modifier.size(12.dp))
                         }
                     }
 
@@ -107,12 +99,12 @@ fun AccountHubScreen(
                         Text(
                             text = uiState.profile.fullName.ifBlank { "zivo Member" },
                             style = MaterialTheme.typography.titleLarge,
-                            color = TextPrimary
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = uiState.userEmail,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (uiState.profile.displayId.isNotBlank()) {
                             Spacer(Modifier.height(8.dp))
@@ -128,24 +120,81 @@ fun AccountHubScreen(
         }
 
         item {
+            GlassCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Wallet Balance", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = if (uiState.balanceVisible) CurrencyUtils.formatPkr(uiState.walletSnapshot.balancePaisa) else "Rs ••••••",
+                            style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = EmeraldSoft,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    IconButton(onClick = onToggleBalance, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = if (uiState.balanceVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                            contentDescription = "Toggle balance",
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onOpenDeposit,
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = Color.White)
+                    ) {
+                        Text("Deposit", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenWithdraw,
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
+                    ) {
+                        Text("Withdraw", color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        item {
             AccountMenuTile(
-                icon = Icons.Filled.CardGiftcard,
-                accent = GoldCrown,
-                title = "Invite / Refer Friends",
-                subtitle = "Earn referral commissions on VIP upgrades",
-                testTag = "menu_invite_friends",
-                onClick = onOpenInvite
+                icon = Icons.Filled.Person,
+                accent = ElectricBlueDark,
+                title = "Profile",
+                subtitle = "Full name, mobile, WhatsApp, Telegram, Facebook & DOB",
+                testTag = "menu_edit_profile",
+                onClick = { showEditProfileDialog = true }
             )
         }
 
         item {
             AccountMenuTile(
-                icon = Icons.Filled.Edit,
-                accent = ElectricBlue,
-                title = "Edit Profile",
-                subtitle = "Phone, WhatsApp, Telegram, Facebook & DOB",
-                testTag = "menu_edit_profile",
-                onClick = { showEditProfileDialog = true }
+                icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                accent = EmeraldSoft,
+                title = "My Records",
+                subtitle = "Deposits, withdrawals & referral commissions",
+                testTag = "menu_my_records",
+                onClick = onOpenRecords
+            )
+        }
+
+        item {
+            AccountMenuTile(
+                icon = Icons.Filled.CardGiftcard,
+                accent = GoldCrown,
+                title = "Invite",
+                subtitle = "Share referral link & track VIP referral bonuses",
+                testTag = "menu_invite_friends",
+                onClick = onOpenInvite
             )
         }
 
@@ -163,30 +212,17 @@ fun AccountHubScreen(
         item {
             AccountMenuTile(
                 icon = Icons.Filled.Devices,
-                accent = AccentVioletLight,
+                accent = AccentViolet,
                 title = "Login Devices",
-                subtitle = "Inspect active sessions & revoke access",
+                subtitle = "Active sessions, locations & remote sign out",
                 testTag = "menu_login_devices",
                 onClick = onOpenDevices
             )
         }
 
-        if (uiState.isAdmin) {
-            item {
-                AccountMenuTile(
-                    icon = Icons.Filled.AdminPanelSettings,
-                    accent = GoldCrown,
-                    title = "Admin Panel",
-                    subtitle = "Withdrawals review, platform settings & earnings",
-                    testTag = "menu_admin_panel",
-                    onClick = onOpenAdmin
-                )
-            }
-        }
-
         item {
             AccountMenuTile(
-                icon = Icons.Filled.Logout,
+                icon = Icons.AutoMirrored.Filled.Logout,
                 accent = RedAlert,
                 title = "Logout",
                 subtitle = "Sign out of this device",
@@ -204,11 +240,6 @@ fun AccountHubScreen(
             onSelectPreset = { key ->
                 showAvatarSheet = false
                 onSelectPresetAvatar(key)
-            },
-            onPickFromGallery = {
-                photoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
             }
         )
     }
@@ -217,8 +248,8 @@ fun AccountHubScreen(
         EditProfileDialog(
             uiState = uiState,
             onDismiss = { showEditProfileDialog = false },
-            onSave = { phone, wa, tg, fb, dob ->
-                onUpdateProfile(phone, wa, tg, fb, dob) {
+            onSave = { name, phone, wa, tg, fb, dob ->
+                onUpdateProfile(name, phone, wa, tg, fb, dob) {
                     showEditProfileDialog = false
                 }
             }
@@ -228,9 +259,9 @@ fun AccountHubScreen(
     if (showLogoutDialog) {
         AlertDialog(
             onDismissRequest = { showLogoutDialog = false },
-            containerColor = DarkCardNavy,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Sign Out of zivo?") },
             text = { Text("You can sign back in anytime with your email and password.") },
             confirmButton = {
@@ -239,7 +270,7 @@ fun AccountHubScreen(
                         showLogoutDialog = false
                         onLogout()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = RedAlert, contentColor = TextPrimary),
+                    colors = ButtonDefaults.buttonColors(containerColor = RedAlert, contentColor = Color.White),
                     modifier = Modifier.testTag("confirm_logout_button")
                 ) {
                     Text("Logout")
@@ -247,7 +278,7 @@ fun AccountHubScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showLogoutDialog = false }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         )
@@ -279,10 +310,10 @@ private fun AccountMenuTile(
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TextMuted)
+            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -291,8 +322,7 @@ private fun AccountMenuTile(
 @Composable
 private fun AvatarPickerSheet(
     onDismiss: () -> Unit,
-    onSelectPreset: (String) -> Unit,
-    onPickFromGallery: () -> Unit
+    onSelectPreset: (String) -> Unit
 ) {
     val presets = listOf(
         "preset:crown" to ("VIP Crown" to GoldCrown),
@@ -305,8 +335,8 @@ private fun AvatarPickerSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = DarkCardNavy,
-        contentColor = TextPrimary
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Column(
             modifier = Modifier
@@ -314,7 +344,13 @@ private fun AvatarPickerSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
-            Text("Choose Avatar", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+            Text("Choose Preset Avatar", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Select a zivo badge style for your account profile.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(14.dp))
 
             Row(
@@ -328,7 +364,7 @@ private fun AvatarPickerSheet(
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onSelectPreset(key) },
                         shape = RoundedCornerShape(14.dp),
-                        color = ElevatedNavy,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         border = BorderStroke(1.dp, meta.second.copy(alpha = 0.45f))
                     ) {
                         Column(
@@ -337,7 +373,7 @@ private fun AvatarPickerSheet(
                         ) {
                             ZivoAvatar(null, key, meta.first, sizeDp = 44)
                             Spacer(Modifier.height(6.dp))
-                            Text(meta.first, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                            Text(meta.first, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -354,7 +390,7 @@ private fun AvatarPickerSheet(
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onSelectPreset(key) },
                         shape = RoundedCornerShape(14.dp),
-                        color = ElevatedNavy,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         border = BorderStroke(1.dp, meta.second.copy(alpha = 0.45f))
                     ) {
                         Column(
@@ -363,28 +399,12 @@ private fun AvatarPickerSheet(
                         ) {
                             ZivoAvatar(null, key, meta.first, sizeDp = 44)
                             Spacer(Modifier.height(6.dp))
-                            Text(meta.first, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                            Text(meta.first, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
             }
-
-            Spacer(Modifier.height(16.dp))
-
-            Button(
-                onClick = onPickFromGallery,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("upload_avatar_photo_button"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = TextPrimary)
-            ) {
-                Icon(Icons.Filled.PhotoLibrary, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Upload Photo to zivi-avatars", fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(22.dp))
         }
     }
 }
@@ -393,27 +413,35 @@ private fun AvatarPickerSheet(
 private fun EditProfileDialog(
     uiState: ZivoUiState,
     onDismiss: () -> Unit,
-    onSave: (phone: String, wa: String?, tg: String?, fb: String?, dob: String?) -> Unit
+    onSave: (fullName: String, phone: String, wa: String?, tg: String?, fb: String?, dob: String?) -> Unit
 ) {
+    var fullName by remember { mutableStateOf(uiState.profile.fullName) }
     var phone by remember { mutableStateOf(uiState.profile.phoneLocal) }
     var whatsapp by remember { mutableStateOf(uiState.profile.whatsapp.orEmpty()) }
     var telegram by remember { mutableStateOf(uiState.profile.telegram.orEmpty()) }
     var facebook by remember { mutableStateOf(uiState.profile.facebook.orEmpty()) }
     var dob by remember { mutableStateOf(uiState.profile.dateOfBirth.orEmpty()) }
+    var localError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = DarkCardNavy,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = { Text("Edit Profile") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ZivoTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it; localError = null },
+                    label = "Full Name"
+                )
+                ZivoTextField(
                     value = phone,
-                    onValueChange = { phone = it.filter(Char::isDigit).take(11) },
-                    label = "Phone",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+                    onValueChange = { phone = it.filter(Char::isDigit).take(10); localError = null },
+                    label = "Pakistan Mobile (+92, 10 digits)",
+                    placeholder = "3001234567",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                 )
                 ZivoTextField(
                     value = whatsapp,
@@ -436,20 +464,29 @@ private fun EditProfileDialog(
                     label = "Date of Birth (YYYY-MM-DD)",
                     placeholder = "1998-05-14"
                 )
+                if (!localError.isNullOrBlank()) {
+                    Text(localError!!, color = RedAlert, style = MaterialTheme.typography.bodyMedium)
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(phone, whatsapp, telegram, facebook, dob) },
+                onClick = {
+                    when {
+                        fullName.trim().length < 2 -> localError = "Enter your full name"
+                        !DateFormatter.isValidSignupLocal10(phone) -> localError = "Phone must be 10 local digits starting with 3"
+                        else -> onSave(fullName.trim(), phone, whatsapp, telegram, facebook, dob)
+                    }
+                },
                 enabled = !uiState.isLoading,
-                colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = TextPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = Color.White)
             ) {
                 Text("Save")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextSecondary)
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     )

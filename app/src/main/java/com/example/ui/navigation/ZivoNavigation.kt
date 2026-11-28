@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -17,10 +18,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.components.*
-import com.example.ui.screens.account.AccountHubScreen
-import com.example.ui.screens.account.DevicesScreen
-import com.example.ui.screens.account.InviteScreen
-import com.example.ui.screens.account.SecurityScreen
+import com.example.ui.screens.account.*
 import com.example.ui.screens.admin.AdminScreen
 import com.example.ui.screens.auth.LoginScreen
 import com.example.ui.screens.auth.OtpVerifyScreen
@@ -41,12 +39,15 @@ object ZivoRoutes {
     const val OTP_VERIFY = "otp_verify"
     const val TAB_DASHBOARD = "dashboard"
     const val TAB_PLANS = "plans"
-    const val TAB_RECORDS = "records"
+    const val TAB_REFERRALS = "referrals"
     const val TAB_ACCOUNT = "account"
     const val DEPOSIT = "deposit"
     const val WITHDRAW = "withdraw"
-    const val INVITE = "invite"
+    const val RECORDS = "records"
     const val SECURITY = "security"
+    const val SECURITY_PASSWORD = "security_password"
+    const val SECURITY_PIN = "security_pin"
+    const val SECURITY_TOTP = "security_totp"
     const val DEVICES = "devices"
     const val ADMIN = "admin"
 }
@@ -73,15 +74,15 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(DeepSpaceNavy),
+                .background(MaterialTheme.colorScheme.background),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 ZivoLogoMark(88)
                 Spacer(Modifier.height(16.dp))
-                Text("zivo", style = MaterialTheme.typography.displayLarge, color = TextPrimary)
+                Text("zivo", style = MaterialTheme.typography.displayLarge, color = MaterialTheme.colorScheme.onBackground)
                 Spacer(Modifier.height(18.dp))
-                CircularProgressIndicator(color = AccentVioletLight)
+                CircularProgressIndicator(color = AccentViolet)
             }
         }
     } else if (!uiState.isAuthenticated) {
@@ -89,6 +90,11 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
         LaunchedEffect(uiState.pendingOtpEmail) {
             if (!uiState.pendingOtpEmail.isNullOrBlank()) {
                 authNav.navigate(ZivoRoutes.OTP_VERIFY) { launchSingleTop = true }
+            }
+        }
+        LaunchedEffect(uiState.referralCodeFromLink) {
+            if (!uiState.referralCodeFromLink.isNullOrBlank()) {
+                authNav.navigate(ZivoRoutes.SIGNUP) { launchSingleTop = true }
             }
         }
         NavHost(navController = authNav, startDestination = ZivoRoutes.LOGIN) {
@@ -106,6 +112,7 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
             }
             composable(ZivoRoutes.SIGNUP) {
                 SignupScreen(
+                    initialReferralCode = uiState.referralCodeFromLink,
                     isLoading = uiState.isLoading,
                     errorMessage = uiState.errorMessage,
                     onDismissMessage = viewModel::clearMessages,
@@ -116,6 +123,7 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
             composable(ZivoRoutes.OTP_VERIFY) {
                 OtpVerifyScreen(
                     email = uiState.pendingOtpEmail.orEmpty(),
+                    cooldownSeconds = uiState.otpResendCooldownSeconds,
                     isLoading = uiState.isLoading,
                     errorMessage = uiState.errorMessage,
                     successMessage = uiState.successMessage,
@@ -129,7 +137,67 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                 )
             }
         }
+    } else if (uiState.isAdmin) {
+        // Strict Role Segregation: Admin accounts land strictly in Admin Navigation (no user wallet/PIN/deposit/withdraw routes)
+        val adminNav = rememberNavController()
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets.safeDrawing
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                NavHost(navController = adminNav, startDestination = ZivoRoutes.ADMIN) {
+                    composable(ZivoRoutes.ADMIN) {
+                        AdminScreen(
+                            uiState = uiState,
+                            onLoadAdmin = viewModel::loadAdminData,
+                            onReviewWithdrawal = viewModel::reviewWithdrawal,
+                            onSavePlan = viewModel::saveAdminPlan,
+                            onSaveSettings = viewModel::updateAdminSettings,
+                            onOpenPassword = { adminNav.navigate(ZivoRoutes.SECURITY_PASSWORD) },
+                            onOpenTotp = { adminNav.navigate(ZivoRoutes.SECURITY_TOTP) },
+                            onOpenDevices = { adminNav.navigate(ZivoRoutes.DEVICES) },
+                            onLogout = viewModel::logout
+                        )
+                    }
+                    composable(ZivoRoutes.SECURITY_PASSWORD) {
+                        SecurityPasswordScreen(
+                            uiState = uiState,
+                            onBack = { adminNav.popBackStack() },
+                            onVerifyTotpAction = viewModel::verifyTotpForSensitiveAction,
+                            onChangePassword = viewModel::changePassword
+                        )
+                    }
+                    composable(ZivoRoutes.SECURITY_TOTP) {
+                        SecurityTotpScreen(
+                            uiState = uiState,
+                            onBack = { adminNav.popBackStack() },
+                            onLoadSecurity = viewModel::loadSecurityDetails,
+                            onEnrollTotp = viewModel::enrollTotp,
+                            onVerifyTotp = viewModel::verifyTotp,
+                            onVerifyTotpAction = viewModel::verifyTotpForSensitiveAction,
+                            onRemoveMfaFactor = viewModel::removeMfaFactor,
+                            onCopyMessage = showCopied
+                        )
+                    }
+                    composable(ZivoRoutes.DEVICES) {
+                        DevicesScreen(
+                            uiState = uiState,
+                            onBack = { adminNav.popBackStack() },
+                            onLoadDevices = viewModel::loadSecurityDetails,
+                            onRevokeSession = viewModel::revokeDeviceSession,
+                            onLocalLogout = viewModel::logout
+                        )
+                    }
+                }
+            }
+        }
     } else {
+        // Regular User Navigation: Dashboard, Plans, Referrals, My Account
         val mainNav = rememberNavController()
         val backStackEntry by mainNav.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
@@ -137,35 +205,32 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
         val tabRoutes = setOf(
             ZivoRoutes.TAB_DASHBOARD,
             ZivoRoutes.TAB_PLANS,
-            ZivoRoutes.TAB_RECORDS,
+            ZivoRoutes.TAB_REFERRALS,
             ZivoRoutes.TAB_ACCOUNT
         )
 
         Scaffold(
-            containerColor = DeepSpaceNavy,
+            containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             contentWindowInsets = WindowInsets.safeDrawing,
             bottomBar = {
                 if (currentRoute in tabRoutes) {
                     NavigationBar(
-                        containerColor = DarkCardNavy,
-                        contentColor = TextPrimary,
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         tonalElevation = 8.dp
                     ) {
                         val tabs = listOf(
-                            Triple(ZivoRoutes.TAB_DASHBOARD, "Home", Icons.Filled.Home to Icons.Outlined.Home),
+                            Triple(ZivoRoutes.TAB_DASHBOARD, "Dashboard", Icons.Filled.Home to Icons.Outlined.Home),
                             Triple(ZivoRoutes.TAB_PLANS, "Plans", Icons.Filled.WorkspacePremium to Icons.Outlined.WorkspacePremium),
-                            Triple(ZivoRoutes.TAB_RECORDS, "Records", Icons.Filled.ReceiptLong to Icons.Outlined.ReceiptLong),
-                            Triple(ZivoRoutes.TAB_ACCOUNT, "Account", Icons.Filled.Person to Icons.Outlined.Person)
+                            Triple(ZivoRoutes.TAB_REFERRALS, "Referrals", Icons.Filled.CardGiftcard to Icons.Outlined.CardGiftcard),
+                            Triple(ZivoRoutes.TAB_ACCOUNT, "My Account", Icons.Filled.Person to Icons.Outlined.Person)
                         )
                         tabs.forEach { (route, label, icons) ->
                             val selected = currentRoute == route
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
-                                    if (route == ZivoRoutes.TAB_RECORDS) {
-                                        recordsInitialFilter = RecordFilter.ALL
-                                    }
                                     mainNav.navigate(route) {
                                         popUpTo(mainNav.graph.findStartDestination().id) { saveState = true }
                                         launchSingleTop = true
@@ -180,11 +245,11 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                                 },
                                 label = { Text(label) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = TextPrimary,
-                                    selectedTextColor = ElectricBlue,
+                                    selectedIconColor = Color.White,
+                                    selectedTextColor = MaterialTheme.colorScheme.secondary,
                                     indicatorColor = AccentViolet,
-                                    unselectedIconColor = TextSecondary,
-                                    unselectedTextColor = TextSecondary
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
                                 modifier = Modifier.testTag("nav_tab_$route")
                             )
@@ -209,7 +274,7 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                             onNavigatePlans = { mainNav.navigate(ZivoRoutes.TAB_PLANS) },
                             onNavigateRecords = {
                                 recordsInitialFilter = RecordFilter.ALL
-                                mainNav.navigate(ZivoRoutes.TAB_RECORDS)
+                                mainNav.navigate(ZivoRoutes.RECORDS)
                             },
                             onNavigateAccount = {
                                 mainNav.navigate(ZivoRoutes.TAB_ACCOUNT) {
@@ -218,7 +283,6 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                                     restoreState = true
                                 }
                             },
-                            onNavigateAdmin = { mainNav.navigate(ZivoRoutes.ADMIN) },
                             onMarkNotificationsRead = viewModel::markNotificationsRead
                         )
                     }
@@ -229,12 +293,11 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                             onPurchasePlan = viewModel::purchasePlan
                         )
                     }
-                    composable(ZivoRoutes.TAB_RECORDS) {
-                        RecordsScreen(
+                    composable(ZivoRoutes.TAB_REFERRALS) {
+                        InviteScreen(
                             uiState = uiState,
-                            initialFilter = recordsInitialFilter,
-                            onRefresh = { viewModel.refreshDashboardData() },
-                            onShowMessage = showCopied
+                            onBack = null,
+                            onCopyMessage = showCopied
                         )
                     }
                     composable(ZivoRoutes.TAB_ACCOUNT) {
@@ -243,12 +306,23 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                             onCopyMessage = showCopied,
                             onRefreshAvatar = viewModel::refreshAvatarSignedUrl,
                             onSelectPresetAvatar = viewModel::selectAvatarPreset,
-                            onUploadAvatar = viewModel::uploadAvatar,
+                            onToggleBalance = viewModel::toggleBalanceVisibility,
+                            onOpenDeposit = { mainNav.navigate(ZivoRoutes.DEPOSIT) },
+                            onOpenWithdraw = { mainNav.navigate(ZivoRoutes.WITHDRAW) },
                             onUpdateProfile = viewModel::updateProfile,
-                            onOpenInvite = { mainNav.navigate(ZivoRoutes.INVITE) },
+                            onOpenRecords = {
+                                recordsInitialFilter = RecordFilter.ALL
+                                mainNav.navigate(ZivoRoutes.RECORDS)
+                            },
+                            onOpenInvite = {
+                                mainNav.navigate(ZivoRoutes.TAB_REFERRALS) {
+                                    popUpTo(mainNav.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
                             onOpenSecurity = { mainNav.navigate(ZivoRoutes.SECURITY) },
                             onOpenDevices = { mainNav.navigate(ZivoRoutes.DEVICES) },
-                            onOpenAdmin = { mainNav.navigate(ZivoRoutes.ADMIN) },
                             onLogout = viewModel::logout
                         )
                     }
@@ -256,7 +330,12 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                         DepositScreen(
                             uiState = uiState,
                             onBack = { mainNav.popBackStack() },
+                            onOpenDepositHistory = {
+                                recordsInitialFilter = RecordFilter.DEPOSITS
+                                mainNav.navigate(ZivoRoutes.RECORDS)
+                            },
                             onBeginDeposit = viewModel::beginDeposit,
+                            onCheckStatusNow = viewModel::checkPendingDepositOnResume,
                             onClearActiveDeposit = viewModel::clearActiveDeposit,
                             onCopyMessage = showCopied
                         )
@@ -267,28 +346,55 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                             onBack = { mainNav.popBackStack() },
                             onOpenWithdrawalHistory = {
                                 recordsInitialFilter = RecordFilter.WITHDRAWALS
-                                mainNav.navigate(ZivoRoutes.TAB_RECORDS)
+                                mainNav.navigate(ZivoRoutes.RECORDS)
                             },
                             onSaveWallet = viewModel::savePayoutWallet,
                             onSubmitWithdrawal = viewModel::submitWithdrawal
                         )
                     }
-                    composable(ZivoRoutes.INVITE) {
-                        InviteScreen(
+                    composable(ZivoRoutes.RECORDS) {
+                        RecordsScreen(
                             uiState = uiState,
+                            initialFilter = recordsInitialFilter,
                             onBack = { mainNav.popBackStack() },
-                            onCopyMessage = showCopied
+                            onRefresh = { viewModel.refreshDashboardData() },
+                            onShowMessage = showCopied
                         )
                     }
                     composable(ZivoRoutes.SECURITY) {
-                        SecurityScreen(
+                        SecurityHubScreen(
                             uiState = uiState,
                             onBack = { mainNav.popBackStack() },
                             onLoadSecurity = viewModel::loadSecurityDetails,
-                            onChangePassword = viewModel::changePassword,
-                            onResetPin = viewModel::resetWithdrawalPin,
+                            onOpenPasswordScreen = { mainNav.navigate(ZivoRoutes.SECURITY_PASSWORD) },
+                            onOpenPinScreen = { mainNav.navigate(ZivoRoutes.SECURITY_PIN) },
+                            onOpenTotpScreen = { mainNav.navigate(ZivoRoutes.SECURITY_TOTP) }
+                        )
+                    }
+                    composable(ZivoRoutes.SECURITY_PASSWORD) {
+                        SecurityPasswordScreen(
+                            uiState = uiState,
+                            onBack = { mainNav.popBackStack() },
+                            onVerifyTotpAction = viewModel::verifyTotpForSensitiveAction,
+                            onChangePassword = viewModel::changePassword
+                        )
+                    }
+                    composable(ZivoRoutes.SECURITY_PIN) {
+                        SecurityPinScreen(
+                            uiState = uiState,
+                            onBack = { mainNav.popBackStack() },
+                            onVerifyTotpAction = viewModel::verifyTotpForSensitiveAction,
+                            onResetPin = viewModel::resetWithdrawalPin
+                        )
+                    }
+                    composable(ZivoRoutes.SECURITY_TOTP) {
+                        SecurityTotpScreen(
+                            uiState = uiState,
+                            onBack = { mainNav.popBackStack() },
+                            onLoadSecurity = viewModel::loadSecurityDetails,
                             onEnrollTotp = viewModel::enrollTotp,
                             onVerifyTotp = viewModel::verifyTotp,
+                            onVerifyTotpAction = viewModel::verifyTotpForSensitiveAction,
                             onRemoveMfaFactor = viewModel::removeMfaFactor,
                             onCopyMessage = showCopied
                         )
@@ -298,16 +404,8 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
                             uiState = uiState,
                             onBack = { mainNav.popBackStack() },
                             onLoadDevices = viewModel::loadSecurityDetails,
-                            onRevokeSession = viewModel::revokeDeviceSession
-                        )
-                    }
-                    composable(ZivoRoutes.ADMIN) {
-                        AdminScreen(
-                            uiState = uiState,
-                            onBack = { mainNav.popBackStack() },
-                            onLoadAdmin = viewModel::loadAdminData,
-                            onReviewWithdrawal = viewModel::reviewWithdrawal,
-                            onSaveSettings = viewModel::updateAdminSettings
+                            onRevokeSession = viewModel::revokeDeviceSession,
+                            onLocalLogout = viewModel::logout
                         )
                     }
                 }
@@ -329,7 +427,10 @@ fun ZivoAppRoot(viewModel: ZivoViewModel) {
 
     UpdateModal(
         updateState = uiState.updateState,
+        downloadState = uiState.apkDownloadState,
         dismissed = uiState.updateDismissed,
+        onStartDownload = viewModel::startApkUpdateDownload,
+        onCancelDownload = viewModel::cancelApkUpdateDownload,
         onDismiss = viewModel::dismissOptionalUpdate
     )
 }

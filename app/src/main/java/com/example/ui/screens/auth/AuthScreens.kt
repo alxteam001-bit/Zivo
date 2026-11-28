@@ -32,6 +32,8 @@ import com.example.ui.components.ZivoLogoMark
 import com.example.ui.components.ZivoTextField
 import com.example.ui.theme.*
 import com.example.utils.DateFormatter
+import com.example.utils.PasswordStrength
+import com.example.utils.PasswordStrengthLevel
 
 @Composable
 fun LoginScreen(
@@ -53,13 +55,10 @@ fun LoginScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF140D2A), DeepSpaceNavy, DeepSpaceNavy)
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -74,12 +73,12 @@ fun LoginScreen(
             Text(
                 text = "zivo",
                 style = MaterialTheme.typography.displayLarge,
-                color = TextPrimary
+                color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "Sign in to manage your VIP wallet & earnings",
+                text = "Sign in to your zivo account",
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Spacer(Modifier.height(16.dp))
@@ -118,7 +117,7 @@ fun LoginScreen(
                             Icon(
                                 imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                 contentDescription = "Toggle password visibility",
-                                tint = TextSecondary
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     },
@@ -140,14 +139,14 @@ fun LoginScreen(
                         onCheckedChange = { rememberMe = it },
                         colors = CheckboxDefaults.colors(
                             checkedColor = AccentViolet,
-                            uncheckedColor = TextSecondary
+                            uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant
                         ),
                         modifier = Modifier.testTag("remember_me_checkbox")
                     )
                     Text(
-                        text = "Remember Me",
+                        text = "Remember email on this device",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
@@ -169,10 +168,10 @@ fun LoginScreen(
                         .height(52.dp)
                         .testTag("login_submit_button"),
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = TextPrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = Color.White)
                 ) {
                     if (isLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(22.dp), color = TextPrimary, strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp)
                     } else {
                         Text("Sign In", style = MaterialTheme.typography.titleMedium)
                     }
@@ -181,12 +180,12 @@ fun LoginScreen(
 
             Spacer(Modifier.height(20.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("New to zivo?", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Text("New to zivo?", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(
                     onClick = onNavigateToSignup,
                     modifier = Modifier.testTag("go_to_signup_button")
                 ) {
-                    Text("Create Account", color = ElectricBlue, fontWeight = FontWeight.Bold)
+                    Text("Create Account", color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -195,30 +194,30 @@ fun LoginScreen(
 
 @Composable
 fun SignupScreen(
+    initialReferralCode: String?,
     isLoading: Boolean,
     errorMessage: String?,
     onDismissMessage: () -> Unit,
-    onSignup: (fullName: String, phone: String, email: String, password: String, refCode: String?) -> Unit,
+    onSignup: (fullName: String, phoneLocal10: String, email: String, password: String, refCode: String?) -> Unit,
     onNavigateToLogin: () -> Unit
 ) {
     var fullName by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
+    var phoneLocal10 by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var referralCode by remember { mutableStateOf("") }
+    var referralCode by remember(initialReferralCode) { mutableStateOf(initialReferralCode.orEmpty()) }
     var passwordVisible by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
+
+    val strength = remember(password) { PasswordStrength.evaluate(password) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF140D2A), DeepSpaceNavy, DeepSpaceNavy)
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -228,14 +227,14 @@ fun SignupScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ZivoLogoMark(44)
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("Join zivo", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
-                    Text("Create your verified account", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    Text("Join zivo", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onBackground)
+                    Text("Create your verified account", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -261,19 +260,41 @@ fun SignupScreen(
 
                 Spacer(Modifier.height(12.dp))
 
-                ZivoTextField(
-                    value = phone,
-                    onValueChange = { input ->
-                        phone = input.filter(Char::isDigit).take(11)
-                        localError = null
-                    },
-                    label = "Pakistan Mobile (03XXXXXXXXX)",
-                    placeholder = "03001234567",
-                    leadingIcon = Icons.Filled.PhoneAndroid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    supportingText = "11-digit format starting with 03 (stored as 10-digit local)",
-                    modifier = Modifier.testTag("signup_phone_input")
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .height(54.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("🇵🇰 +92", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+
+                    ZivoTextField(
+                        value = phoneLocal10,
+                        onValueChange = { input ->
+                            phoneLocal10 = input.filter(Char::isDigit).take(10)
+                            localError = null
+                        },
+                        label = "Mobile (10 digits)",
+                        placeholder = "3001234567",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        isError = phoneLocal10.isNotEmpty() && !DateFormatter.isValidSignupLocal10(phoneLocal10),
+                        supportingText = "Enter 10 local digits starting with 3 (without leading 0)",
+                        modifier = Modifier.weight(1f).testTag("signup_phone_input")
+                    )
+                }
 
                 Spacer(Modifier.height(12.dp))
 
@@ -300,21 +321,50 @@ fun SignupScreen(
                             Icon(
                                 imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                 contentDescription = "Toggle password",
-                                tint = TextSecondary
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     },
                     modifier = Modifier.testTag("signup_password_input")
                 )
 
+                if (strength != PasswordStrengthLevel.EMPTY) {
+                    Spacer(Modifier.height(8.dp))
+                    val barColor = when (strength) {
+                        PasswordStrengthLevel.WEAK -> RedAlert
+                        PasswordStrengthLevel.FAIR -> AmberAlert
+                        PasswordStrengthLevel.STRONG -> EmeraldGreen
+                        PasswordStrengthLevel.EMPTY -> Color.Transparent
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LinearProgressIndicator(
+                            progress = { strength.fraction },
+                            modifier = Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(4.dp)),
+                            color = barColor,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        Text(
+                            text = strength.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = barColor,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
                 Spacer(Modifier.height(12.dp))
 
                 ZivoTextField(
                     value = referralCode,
-                    onValueChange = { referralCode = it },
+                    onValueChange = { referralCode = it.filter(Char::isDigit).take(12) },
                     label = "Referral Code (Optional)",
                     placeholder = "10-digit referrer ID",
                     leadingIcon = Icons.Filled.CardGiftcard,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.testTag("signup_ref_input")
                 )
 
@@ -325,13 +375,13 @@ fun SignupScreen(
                         when {
                             fullName.trim().length < 2 ->
                                 localError = "Enter your full name"
-                            !DateFormatter.isValidPakistanMobile11(phone) ->
-                                localError = "Enter a valid 11-digit Pakistan number starting with 03"
+                            !DateFormatter.isValidSignupLocal10(phoneLocal10) ->
+                                localError = "Enter exactly 10 local mobile digits starting with 3 (e.g. 3001234567)"
                             email.isBlank() || !email.contains("@") ->
                                 localError = "Enter a valid email address"
                             password.length < 6 ->
                                 localError = "Password must be at least 6 characters"
-                            else -> onSignup(fullName, phone, email, password, referralCode.ifBlank { null })
+                            else -> onSignup(fullName, phoneLocal10, email, password, referralCode.ifBlank { null })
                         }
                     },
                     enabled = !isLoading,
@@ -340,10 +390,10 @@ fun SignupScreen(
                         .height(52.dp)
                         .testTag("signup_submit_button"),
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = TextPrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = Color.White)
                 ) {
                     if (isLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(22.dp), color = TextPrimary, strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp)
                     } else {
                         Text("Create Account & Send OTP", style = MaterialTheme.typography.titleMedium)
                     }
@@ -352,12 +402,12 @@ fun SignupScreen(
 
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Already have an account?", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Text("Already have an account?", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(
                     onClick = onNavigateToLogin,
                     modifier = Modifier.testTag("go_to_login_button")
                 ) {
-                    Text("Sign In", color = ElectricBlue, fontWeight = FontWeight.Bold)
+                    Text("Sign In", color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -367,6 +417,7 @@ fun SignupScreen(
 @Composable
 fun OtpVerifyScreen(
     email: String,
+    cooldownSeconds: Int,
     isLoading: Boolean,
     errorMessage: String?,
     successMessage: String?,
@@ -380,9 +431,10 @@ fun OtpVerifyScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(DeepSpaceNavy)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
             .padding(20.dp)
     ) {
         Column(
@@ -393,19 +445,19 @@ fun OtpVerifyScreen(
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                 TextButton(onClick = onBack) {
-                    Text("Back to Signup", color = TextSecondary)
+                    Text("Back to Signup", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
             Spacer(Modifier.height(24.dp))
-            Icon(Icons.Filled.MarkEmailRead, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(56.dp))
+            Icon(Icons.Filled.MarkEmailRead, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(56.dp))
             Spacer(Modifier.height(14.dp))
-            Text("Verify Email OTP", style = MaterialTheme.typography.headlineLarge, color = TextPrimary)
+            Text("Verify Email OTP", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onBackground)
             Spacer(Modifier.height(8.dp))
             Text(
                 "Enter the 6-digit verification code sent to\n$email",
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
@@ -416,25 +468,26 @@ fun OtpVerifyScreen(
             BasicTextField(
                 value = otp,
                 onValueChange = { input ->
-                    val filtered = input.filter(Char::isDigit).take(6)
-                    otp = filtered
+                    otp = input.filter(Char::isDigit).take(6)
                 },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.testTag("otp_code_input"),
                 decorationBox = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         repeat(6) { index ->
                             val char = otp.getOrNull(index)?.toString() ?: ""
                             val active = index == otp.length
                             Box(
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .size(46.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(ElevatedNavy)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .border(
                                         BorderStroke(
                                             1.5.dp,
-                                            if (active) ElectricBlue else if (char.isNotEmpty()) AccentVioletLight else GlassBorder
+                                            if (active) MaterialTheme.colorScheme.secondary
+                                            else if (char.isNotEmpty()) AccentViolet
+                                            else MaterialTheme.colorScheme.outline
                                         ),
                                         RoundedCornerShape(12.dp)
                                     ),
@@ -443,7 +496,7 @@ fun OtpVerifyScreen(
                                 Text(
                                     text = char,
                                     style = MaterialTheme.typography.headlineMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    color = TextPrimary
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -458,13 +511,14 @@ fun OtpVerifyScreen(
                 enabled = otp.length == 6 && !isLoading,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .widthIn(max = 460.dp)
                     .height(52.dp)
                     .testTag("verify_otp_button"),
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = TextPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = Color.White)
             ) {
                 if (isLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), color = TextPrimary, strokeWidth = 2.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp)
                 } else {
                     Text("Verify & Continue", style = MaterialTheme.typography.titleMedium)
                 }
@@ -473,10 +527,17 @@ fun OtpVerifyScreen(
             Spacer(Modifier.height(14.dp))
             TextButton(
                 onClick = onResendOtp,
-                enabled = !isLoading,
+                enabled = !isLoading && cooldownSeconds == 0,
                 modifier = Modifier.testTag("resend_otp_button")
             ) {
-                Text("Didn't receive code? Resend OTP", color = ElectricBlue)
+                Text(
+                    text = if (cooldownSeconds > 0) {
+                        "Resend OTP in ${cooldownSeconds}s"
+                    } else {
+                        "Didn't receive code? Resend 6-digit OTP"
+                    },
+                    color = if (cooldownSeconds > 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.secondary
+                )
             }
         }
     }

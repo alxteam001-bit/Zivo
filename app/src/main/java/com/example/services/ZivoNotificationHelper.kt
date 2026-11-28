@@ -24,6 +24,7 @@ object ZivoNotificationHelper {
             val importance = NotificationManager.IMPORTANCE_HIGH
             val channel = NotificationChannel(CHANNEL_ID, name, importance).apply {
                 description = descriptionText
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
             }
             val notificationManager =
                 context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -31,14 +32,19 @@ object ZivoNotificationHelper {
         }
     }
 
-    fun showNotification(context: Context, id: Int, title: String, body: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
+    fun hasNotificationPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
+        } else {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
         }
+    }
+
+    fun showLocalActivityAlert(context: Context, id: Int, title: String, body: String) {
+        if (!hasNotificationPermission(context)) return
 
         ensureChannel(context)
 
@@ -52,11 +58,20 @@ object ZivoNotificationHelper {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        // Lock-screen safe: VISIBILITY_PRIVATE + generic publicVersion (never exposes CNIC/wallet/balances)
+        val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("zivo")
+            .setContentText("New account activity update")
+            .build()
+
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)

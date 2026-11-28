@@ -40,8 +40,8 @@ import com.example.utils.CurrencyUtils
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    borderColor: Color = GlassBorder,
-    containerColor: Color = DarkCardNavy,
+    borderColor: Color = MaterialTheme.colorScheme.outline,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -111,7 +111,7 @@ fun BalanceCard(
                         style = MaterialTheme.typography.labelLarge,
                         color = TextSecondary
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(4.dp))
                     IconButton(
                         onClick = onToggleVisibility,
                         modifier = Modifier
@@ -164,7 +164,7 @@ fun BalanceCard(
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 32.sp
                 ),
-                color = TextPrimary,
+                color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -184,7 +184,7 @@ fun BalanceCard(
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AccentViolet,
-                        contentColor = TextPrimary
+                        contentColor = Color.White
                     )
                 ) {
                     Icon(Icons.Filled.AddCircle, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -217,15 +217,20 @@ fun BalanceCard(
 @Composable
 fun StatusBadge(status: String) {
     val (bg, fg, label) = when (status.lowercase()) {
-        "approved", "completed", "active", "verified" -> Triple(
+        "approved", "completed", "successful", "active", "verified" -> Triple(
             EmeraldGreen.copy(alpha = 0.16f),
-            EmeraldGreen,
+            EmeraldSoft,
             status.replaceFirstChar { it.uppercase() }
         )
-        "rejected", "failed", "revoked" -> Triple(
+        "rejected", "failed", "canceled", "cancelled", "expired", "revoked" -> Triple(
             RedAlert.copy(alpha = 0.16f),
             RedAlert,
             status.replaceFirstChar { it.uppercase() }
+        )
+        "processing" -> Triple(
+            ElectricBlue.copy(alpha = 0.16f),
+            ElectricBlueDark,
+            "Processing"
         )
         else -> Triple(
             AmberAlert.copy(alpha = 0.16f),
@@ -273,7 +278,7 @@ fun ZivoTopBar(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = stringResource(R.string.cd_back),
-                        tint = TextPrimary
+                        tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
                 Spacer(Modifier.width(4.dp))
@@ -281,7 +286,7 @@ fun ZivoTopBar(
             Text(
                 text = title,
                 style = MaterialTheme.typography.headlineMedium,
-                color = TextPrimary,
+                color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -314,9 +319,9 @@ fun ZivoTextField(
         singleLine = singleLine,
         isError = isError,
         label = { Text(label) },
-        placeholder = placeholder?.let { { Text(it, color = TextMuted) } },
+        placeholder = placeholder?.let { { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
         leadingIcon = leadingIcon?.let {
-            { Icon(it, contentDescription = null, tint = AccentVioletLight) }
+            { Icon(it, contentDescription = null, tint = AccentViolet) }
         },
         trailingIcon = trailingContent,
         supportingText = supportingText?.let { { Text(it) } },
@@ -324,14 +329,14 @@ fun ZivoTextField(
         visualTransformation = visualTransformation,
         shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = AccentVioletLight,
-            unfocusedBorderColor = GlassBorder,
-            focusedContainerColor = ElevatedNavy.copy(alpha = 0.5f),
-            unfocusedContainerColor = ElevatedNavy.copy(alpha = 0.3f),
-            focusedTextColor = TextPrimary,
-            unfocusedTextColor = TextPrimary,
-            focusedLabelColor = AccentVioletLight,
-            unfocusedLabelColor = TextSecondary
+            focusedBorderColor = AccentViolet,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+            focusedLabelColor = AccentViolet,
+            unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant
         )
     )
 }
@@ -352,8 +357,8 @@ fun CopyableChip(
                 onCopied("Copied $valueToCopy")
             },
         shape = RoundedCornerShape(10.dp),
-        color = ElevatedNavy,
-        border = BorderStroke(1.dp, GlassBorder)
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -362,13 +367,13 @@ fun CopyableChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = ElectricBlue
+                color = MaterialTheme.colorScheme.secondary
             )
             Spacer(Modifier.width(6.dp))
             Icon(
                 imageVector = Icons.Filled.ContentCopy,
                 contentDescription = stringResource(R.string.cd_copy_id),
-                tint = TextSecondary,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp)
             )
         }
@@ -408,23 +413,20 @@ fun ZivoAvatar(
             .joinToString("") { it.first().uppercaseChar().toString() }
             .ifBlank { "Z" }
 
-        when {
-            presetIcon != null -> {
-                Icon(
-                    imageVector = presetIcon.first,
-                    contentDescription = "Preset avatar",
-                    tint = presetIcon.second,
-                    modifier = Modifier.size((sizeDp * 0.52f).dp)
-                )
-            }
-            else -> {
-                Text(
-                    text = initials,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+        if (presetIcon != null) {
+            Icon(
+                imageVector = presetIcon.first,
+                contentDescription = "Preset avatar",
+                tint = presetIcon.second,
+                modifier = Modifier.size((sizeDp * 0.52f).dp)
+            )
+        } else {
+            Text(
+                text = initials,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold
+            )
         }
 
         if (!avatarUrl.isNullOrBlank()) {
@@ -468,18 +470,18 @@ fun EmptyStateCard(
                 modifier = Modifier
                     .size(56.dp)
                     .clip(CircleShape)
-                    .background(ElevatedNavy),
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = AccentVioletLight, modifier = Modifier.size(28.dp))
+                Icon(icon, contentDescription = null, tint = AccentViolet, modifier = Modifier.size(28.dp))
             }
             Spacer(Modifier.height(12.dp))
-            Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(4.dp))
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -500,7 +502,7 @@ fun StatusBanner(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             shape = RoundedCornerShape(14.dp),
-            color = color.copy(alpha = 0.16f),
+            color = color.copy(alpha = 0.14f),
             border = BorderStroke(1.dp, color.copy(alpha = 0.5f))
         ) {
             Row(
@@ -517,11 +519,16 @@ fun StatusBanner(
                 Text(
                     text = msg,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Dismiss",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }

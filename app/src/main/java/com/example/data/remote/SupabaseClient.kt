@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Base64
+import com.example.BuildConfig
 import com.example.data.model.AuthSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -30,13 +31,17 @@ class SupabaseClient(
 
     var onSessionUpdated: (suspend (AuthSession?) -> Unit)? = null
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
-        .addInterceptor(HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
-        })
+        .apply {
+            if (BuildConfig.DEBUG) {
+                addInterceptor(HttpLoggingInterceptor().apply {
+                    level = HttpLoggingInterceptor.Level.BASIC
+                })
+            }
+        }
         .build()
 
     // region Auth API
@@ -117,6 +122,17 @@ class SupabaseClient(
         parseSession(JSONObject(raw), email.trim())
     }
 
+    suspend fun verifyCurrentSession(): Boolean = withContext(Dispatchers.IO) {
+        return@withContext try {
+            executeRaw("GET", "/auth/v1/user", null, useAuth = true)
+            true
+        } catch (e: SupabaseException) {
+            if (e.code == 401 || e.code == 403) false else true
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     suspend fun updatePassword(newPassword: String) = withContext(Dispatchers.IO) {
         val body = JSONObject().apply { put("password", newPassword) }
         executeRaw(
@@ -149,7 +165,15 @@ class SupabaseClient(
             put("challenge_id", challengeId)
             put("code", code.trim())
         }
-        executeRaw("POST", "/auth/v1/factors/$factorId/verify", verifyBody.toString(), useAuth = true)
+        val verifyRaw = executeRaw("POST", "/auth/v1/factors/$factorId/verify", verifyBody.toString(), useAuth = true)
+        if (verifyRaw.isNotBlank()) {
+            val json = JSONObject(verifyRaw)
+            if (json.has("access_token") && json.optString("access_token").isNotBlank()) {
+                val updated = parseSession(json, currentSession?.email.orEmpty())
+                currentSession = updated
+                onSessionUpdated?.invoke(updated)
+            }
+        }
     }
 
     suspend fun unenrollFactor(factorId: String) = withContext(Dispatchers.IO) {
@@ -192,17 +216,24 @@ class SupabaseClient(
 
     // region PostgREST Tables & RPCs
 
-    suspend fun rpc(functionName: String, params: JSONObject = JSONObject()): Any? =
-        withContext(Dispatchers.IO) {
-            val raw = executeRaw(
-                method = "POST",
-                path = "/rest/v1/rpc/$functionName",
-                bodyJson = params.toString(),
-                useAuth = true
-            )
-            if (raw.isBlank()) return@withContext null
-            JSONTokener(raw).nextValue()
-        }
+    suspend fun rpc(
+        functionName: String,
+        params: JSONObject = JSONObject(),
+        idempotencyKey: String? = null
+    ): Any? = withContext(Dispatchers.IO) {
+        val extra = if (!idempotencyKey.isNullOrBlank()) {
+            mapOf("Idempotency-Key" to idempotencyKey)
+        } else emptyMap()
+        val raw = executeRaw(
+            method = "POST",
+            path = "/rest/v1/rpc/$functionName",
+            bodyJson = params.toString(),
+            useAuth = true,
+            extraHeaders = extra
+        )
+        if (raw.isBlank()) return@withContext null
+        JSONTokener(raw).nextValue()
+    }
 
     suspend fun select(table: String, queryParams: String = "select=*"): JSONArray =
         withContext(Dispatchers.IO) {
@@ -259,28 +290,7 @@ class SupabaseClient(
 
     // endregion
 
-    // region Storage (zivi-avatars)
-
-    suspend fun uploadAvatar(objectPath: String, bytes: ByteArray, mimeType: String = "image/jpeg"): String =
-        withContext(Dispatchers.IO) {
-            val token = currentSession?.accessToken ?: throw SupabaseException("Not authenticated", 401)
-            val cleanPath = objectPath.trimStart('/')
-            val request = Request.Builder()
-                .url("$baseUrl/storage/v1/object/zivi-avatars/$cleanPath")
-                .post(bytes.toRequestBody(mimeType.toMediaType()))
-                .header("apikey", anonKey)
-                .header("Authorization", "Bearer $token")
-                .header("x-upsert", "true")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    throw SupabaseException(extractErrorMessage(bodyStr, response.code), response.code)
-                }
-                cleanPath
-            }
-        }
+    // region Storage (zivi-avatars owner-scoped signed access)
 
     suspend fun createSignedAvatarUrl(objectPath: String, expiresInSeconds: Int = 3600): String? =
         withContext(Dispatchers.IO) {
@@ -300,6 +310,25 @@ class SupabaseClient(
             if (signed.isBlank()) return@withContext null
             if (signed.startsWith("http")) signed else "$baseUrl/storage/v1/${signed.trimStart('/')}"
         }
+
+    // endregion
+
+    // region Public HTTPS GET (for trusted public release manifests without tokens)
+
+    suspend fun fetchPublicJson(url: String): String = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/json")
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            val bodyStr = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw SupabaseException("HTTP ${response.code}", response.code)
+            }
+            bodyStr
+        }
+    }
 
     // endregion
 
@@ -384,15 +413,21 @@ class SupabaseClient(
     }
 
     private fun extractErrorMessage(body: String, code: Int): String {
+        if (code == 429) return "Too many requests. Please wait 60 seconds and try again."
         if (body.isBlank()) return "Request failed (HTTP $code)"
         return try {
             val obj = JSONObject(body)
-            obj.optString("msg")
+            val raw = obj.optString("msg")
                 .ifBlank { obj.optString("message") }
                 .ifBlank { obj.optString("error_description") }
                 .ifBlank { obj.optString("error") }
                 .ifBlank { obj.optString("hint") }
                 .ifBlank { "Request failed (HTTP $code)" }
+            when {
+                raw.contains("expired", ignoreCase = true) -> "Verification code has expired. Please request a new OTP."
+                raw.contains("Token has expired or is invalid", ignoreCase = true) -> "Invalid or expired verification code."
+                else -> raw
+            }
         } catch (_: Exception) {
             "Request failed (HTTP $code)"
         }

@@ -14,14 +14,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.VipPlan
 import com.example.ui.components.EmptyStateCard
-import com.example.ui.components.GlassCard
 import com.example.ui.components.ZivoTopBar
 import com.example.ui.theme.*
 import com.example.utils.CurrencyUtils
@@ -38,13 +36,13 @@ fun PlansScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DeepSpaceNavy)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         ZivoTopBar(
             title = "VIP Plans",
             actions = {
                 IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh plans", tint = TextSecondary)
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh plans", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         )
@@ -57,8 +55,8 @@ fun PlansScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = ElevatedNavy,
-                    border = BorderStroke(1.dp, GlassBorder)
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Row(
                         modifier = Modifier
@@ -67,11 +65,11 @@ fun PlansScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Wallet Balance", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                        Text("Wallet Balance", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
                             CurrencyUtils.formatPkr(uiState.walletSnapshot.balancePaisa),
                             style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = EmeraldGreen,
+                            color = EmeraldSoft,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -83,7 +81,7 @@ fun PlansScreen(
                     EmptyStateCard(
                         icon = Icons.Filled.WorkspacePremium,
                         title = "No Active VIP Plans",
-                        subtitle = "Pull to refresh to load available zivo VIP tiers."
+                        subtitle = "Tap refresh to load available zivo VIP tiers."
                     )
                 }
             } else {
@@ -108,9 +106,9 @@ fun PlansScreen(
         val insufficient = uiState.walletSnapshot.balancePaisa < plan.pricePaisa
         AlertDialog(
             onDismissRequest = { selectedPlanForConfirm = null },
-            containerColor = DarkCardNavy,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Activate ${plan.name}?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -120,7 +118,7 @@ fun PlansScreen(
                     Text(
                         "Available balance: ${CurrencyUtils.formatPkr(uiState.walletSnapshot.balancePaisa)}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (insufficient) RedAlert else EmeraldGreen
+                        color = if (insufficient) RedAlert else EmeraldSoft
                     )
                     if (insufficient) {
                         Text(
@@ -138,7 +136,7 @@ fun PlansScreen(
                         onPurchasePlan(plan)
                     },
                     enabled = !insufficient && !uiState.isLoading,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = TextPrimary),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = Color.White),
                     modifier = Modifier.testTag("confirm_purchase_plan_button")
                 ) {
                     Text("Confirm Purchase")
@@ -146,7 +144,7 @@ fun PlansScreen(
             },
             dismissButton = {
                 TextButton(onClick = { selectedPlanForConfirm = null }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         )
@@ -162,7 +160,7 @@ private fun PlanCard(
 ) {
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = DarkCardNavy,
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             1.2.dp,
             if (isCurrent) GoldCrown.copy(alpha = 0.75f) else AccentViolet.copy(alpha = 0.4f)
@@ -171,14 +169,6 @@ private fun PlanCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            Color(0xFF1A1635).copy(alpha = 0.6f),
-                            DarkCardNavy
-                        )
-                    )
-                )
                 .padding(18.dp)
         ) {
             Row(
@@ -189,21 +179,23 @@ private fun PlanCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = GoldCrown)
                     Spacer(Modifier.width(8.dp))
-                    Text(plan.name, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                    Text(plan.name, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = EmeraldGreen.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.4f))
-                ) {
-                    Text(
-                        text = "${plan.commissionPercent.toInt()}% Ref Bonus",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = EmeraldGreen,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                if (isCurrent) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = EmeraldGreen.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = "Active",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = EmeraldSoft,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
 
@@ -212,23 +204,24 @@ private fun PlanCard(
             Text(
                 text = CurrencyUtils.formatPkr(plan.pricePaisa, showDecimals = false),
                 style = MaterialTheme.typography.displayLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = ElectricBlue
+                color = MaterialTheme.colorScheme.secondary
             )
 
-            Spacer(Modifier.height(10.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                plan.validityDays?.let { days ->
-                    PlanFeatureChip("$days Days Validity")
-                }
-                plan.dailyRatePaisa?.let { rate ->
-                    PlanFeatureChip("Daily: ${CurrencyUtils.formatPkr(rate, showDecimals = false)}")
+            if (plan.validityDays != null || plan.dailyRatePaisa != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    plan.validityDays?.let { days ->
+                        PlanFeatureChip("$days Days Validity")
+                    }
+                    plan.dailyRatePaisa?.let { rate ->
+                        PlanFeatureChip("Daily: ${CurrencyUtils.formatPkr(rate, showDecimals = false)}")
+                    }
                 }
             }
 
             if (!plan.description.isNullOrBlank()) {
                 Spacer(Modifier.height(10.dp))
-                Text(plan.description, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Text(plan.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             Spacer(Modifier.height(16.dp))
@@ -242,14 +235,14 @@ private fun PlanCard(
                     .testTag("purchase_plan_${plan.id}"),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isCurrent) EmeraldGreen.copy(alpha = 0.25f) else AccentViolet,
-                    contentColor = TextPrimary
+                    containerColor = if (isCurrent) EmeraldGreen.copy(alpha = 0.22f) else AccentViolet,
+                    contentColor = Color.White
                 )
             ) {
                 if (isCurrent) {
-                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = EmeraldSoft, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Active Plan", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                    Text("Active Plan", color = EmeraldSoft, fontWeight = FontWeight.Bold)
                 } else {
                     Text("Purchase Plan", fontWeight = FontWeight.Bold)
                 }
@@ -262,14 +255,14 @@ private fun PlanCard(
 private fun PlanFeatureChip(text: String) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = ElevatedNavy,
-        border = BorderStroke(1.dp, GlassBorder)
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Text(
             text = text,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             style = MaterialTheme.typography.labelMedium,
-            color = TextSecondary
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +47,11 @@ fun WithdrawalScreen(
     var showWalletModal by remember { mutableStateOf(false) }
     var editingWallet by remember { mutableStateOf<PayoutWallet?>(null) }
     var showPinSheet by remember { mutableStateOf(false) }
+    var showMaskedDetails by remember { mutableStateOf(false) }
+
+    val selectedWallet = uiState.payoutWallets.firstOrNull { it.id == selectedWalletId }
+    val selectedWalletNeedsCnic = selectedWallet != null &&
+        selectedWallet.cnic.filter(Char::isDigit).length != 13
 
     val minPaisa = uiState.appSettings.minWithdrawalPaisa
     val maxPaisa = uiState.appSettings.maxWithdrawalPaisa
@@ -57,7 +63,8 @@ fun WithdrawalScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DeepSpaceNavy)
+            .background(MaterialTheme.colorScheme.background)
+            .imePadding()
     ) {
         ZivoTopBar(
             title = "Withdraw Funds",
@@ -72,7 +79,7 @@ fun WithdrawalScreen(
                     Icon(
                         imageVector = Icons.Filled.History,
                         contentDescription = stringResource(R.string.cd_withdrawal_history),
-                        tint = ElectricBlue
+                        tint = MaterialTheme.colorScheme.secondary
                     )
                 }
             }
@@ -100,7 +107,7 @@ fun WithdrawalScreen(
                         Text(
                             "Withdrawals are currently paused by administration.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -112,11 +119,11 @@ fun WithdrawalScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Available Balance", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    Text("Available Balance", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         CurrencyUtils.formatPkr(balancePaisa),
                         style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = EmeraldGreen
+                        color = EmeraldSoft
                     )
                 }
                 Spacer(Modifier.height(12.dp))
@@ -144,17 +151,31 @@ fun WithdrawalScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Payout Wallet", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    TextButton(
-                        onClick = {
-                            editingWallet = null
-                            showWalletModal = true
-                        },
-                        modifier = Modifier.testTag("add_payout_wallet_button")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add Wallet", color = ElectricBlue)
+                    Text("Payout Wallet", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (uiState.payoutWallets.isNotEmpty()) {
+                            IconButton(
+                                onClick = { showMaskedDetails = !showMaskedDetails },
+                                modifier = Modifier.size(48.dp).testTag("toggle_wallet_mask_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (showMaskedDetails) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                    contentDescription = "Show or hide wallet details",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                editingWallet = null
+                                showWalletModal = true
+                            },
+                            modifier = Modifier.testTag("add_payout_wallet_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add", color = MaterialTheme.colorScheme.secondary)
+                        }
                     }
                 }
 
@@ -162,23 +183,28 @@ fun WithdrawalScreen(
                     Text(
                         "Add an Easypaisa, JazzCash, or UPaisa payout wallet to withdraw funds.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
                     Spacer(Modifier.height(8.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         uiState.payoutWallets.forEach { wallet ->
                             val selected = wallet.id == selectedWalletId
+                            val missingCnic = wallet.cnic.filter(Char::isDigit).length != 13
+                            val (brandName, brandColor) = providerBrandStyle(wallet.provider)
+
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable { selectedWalletId = wallet.id },
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (selected) AccentViolet.copy(alpha = 0.16f) else ElevatedNavy,
+                                color = if (selected) AccentViolet.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
                                 border = BorderStroke(
                                     1.dp,
-                                    if (selected) AccentVioletLight else GlassBorder
+                                    if (missingCnic) RedAlert.copy(alpha = 0.7f)
+                                    else if (selected) AccentViolet
+                                    else MaterialTheme.colorScheme.outline
                                 )
                             ) {
                                 Row(
@@ -188,25 +214,46 @@ fun WithdrawalScreen(
                                     RadioButton(
                                         selected = selected,
                                         onClick = { selectedWalletId = wallet.id },
-                                        colors = RadioButtonDefaults.colors(selectedColor = AccentVioletLight)
+                                        colors = RadioButtonDefaults.colors(selectedColor = AccentViolet)
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                wallet.provider.uppercase(),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = ElectricBlue
-                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = brandColor.copy(alpha = 0.16f),
+                                                border = BorderStroke(1.dp, brandColor.copy(alpha = 0.45f))
+                                            ) {
+                                                Text(
+                                                    text = brandName,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = brandColor,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
                                             Spacer(Modifier.width(8.dp))
-                                            Text(wallet.accountName, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                            Text(
+                                                wallet.accountName,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        val numberText = if (showMaskedDetails) wallet.accountNumber else DateFormatter.maskPhoneNumber(wallet.accountNumber)
+                                        val cnicText = if (missingCnic) {
+                                            "CNIC Missing — Edit Required"
+                                        } else if (showMaskedDetails) {
+                                            DateFormatter.formatCnic(wallet.cnic)
+                                        } else {
+                                            DateFormatter.maskCnic(wallet.cnic)
                                         }
                                         Text(
-                                            "${wallet.accountNumber} • CNIC ${DateFormatter.formatCnic(wallet.cnic)}",
+                                            "$numberText • $cnicText",
                                             style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                            color = TextSecondary
+                                            color = if (missingCnic) RedAlert else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    // Wallets are editable but non-deletable
+                                    // Wallets are editable, non-deletable
                                     IconButton(
                                         onClick = {
                                             editingWallet = wallet
@@ -214,7 +261,7 @@ fun WithdrawalScreen(
                                         },
                                         modifier = Modifier.size(48.dp)
                                     ) {
-                                        Icon(Icons.Filled.Edit, contentDescription = "Edit payout wallet", tint = TextSecondary)
+                                        Icon(Icons.Filled.Edit, contentDescription = "Edit payout wallet", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             }
@@ -223,15 +270,30 @@ fun WithdrawalScreen(
                 }
             }
 
+            if (selectedWalletNeedsCnic) {
+                GlassCard(borderColor = RedAlert.copy(alpha = 0.6f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Warning, contentDescription = null, tint = RedAlert)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "This payout wallet is missing a valid 13-digit CNIC. Tap Edit on the wallet before withdrawing.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = RedAlert,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
             Button(
                 onClick = { showPinSheet = true },
-                enabled = withdrawalsEnabled && isAmountValid && selectedWalletId.isNotBlank() && !uiState.isLoading,
+                enabled = withdrawalsEnabled && isAmountValid && selectedWalletId.isNotBlank() && !selectedWalletNeedsCnic && !uiState.isLoading,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
                     .testTag("withdraw_submit_button"),
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = TextPrimary)
+                colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = Color.White)
             ) {
                 Text("Verify PIN & Withdraw", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
@@ -270,6 +332,14 @@ fun WithdrawalScreen(
     }
 }
 
+private fun providerBrandStyle(provider: String): Pair<String, Color> {
+    return when (provider.lowercase()) {
+        "easypaisa" -> "Easypaisa" to Color(0xFF10B981)
+        "jazzcash" -> "JazzCash" to Color(0xFFEF4444)
+        else -> "UPaisa" to Color(0xFFF59E0B)
+    }
+}
+
 @Composable
 fun AddEditWalletModal(
     existing: PayoutWallet?,
@@ -286,31 +356,23 @@ fun AddEditWalletModal(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = DarkCardNavy,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = { Text(if (existing == null) "Add Payout Wallet" else "Edit Payout Wallet") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     providers.forEach { p ->
                         val selected = provider.equals(p, ignoreCase = true)
+                        val (label, color) = providerBrandStyle(p)
                         FilterChip(
                             selected = selected,
                             onClick = { provider = p },
-                            label = {
-                                Text(
-                                    when (p) {
-                                        "easypaisa" -> "Easypaisa"
-                                        "jazzcash" -> "JazzCash"
-                                        else -> "UPaisa"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = AccentViolet,
-                                selectedLabelColor = TextPrimary
+                                selectedContainerColor = color.copy(alpha = 0.22f),
+                                selectedLabelColor = color
                             )
                         )
                     }
@@ -361,7 +423,7 @@ fun AddEditWalletModal(
                     }
                 },
                 enabled = !isLoading,
-                colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = TextPrimary),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = Color.White),
                 modifier = Modifier.testTag("save_wallet_button")
             ) {
                 Text(if (existing == null) "Save Wallet" else "Update Wallet")
@@ -369,7 +431,7 @@ fun AddEditWalletModal(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextSecondary)
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     )
